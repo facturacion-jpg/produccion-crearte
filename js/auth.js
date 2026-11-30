@@ -179,6 +179,7 @@
     function mostrarOverlay(mensaje) {
         const overlay = document.getElementById("login-overlay");
         if (!overlay) return;
+        calentarServidor();
         overlay.classList.remove("hidden");
         overlay.classList.add("flex");
         actualizarVistaAuth("login");
@@ -204,9 +205,33 @@
         return "auth_" + Math.random().toString(36).slice(2) + "_" + Date.now().toString(36);
     }
 
-    // Apps Script no devuelve cabeceras CORS y usa X-Frame-Options, así que un
-    // iframe oculto no sirve. El payload va por POST opaco y el resultado se lee
-    // con JSONP (<script src>), usando un nonce como clave de correlación.
+    // Despierta el Web App mientras la persona escribe usuario y clave. Apps
+    // Script puede tardar en arrancar la primera petición después de un tiempo
+    // sin uso; este GET evita que ese arranque lo pague el primer login.
+    let calentamientoServidor = null;
+    function calentarServidor() {
+        if (!habilitado() || typeof fetch !== "function") return null;
+        if (calentamientoServidor) return calentamientoServidor;
+        const url = APP_SYSTEM.apiAuthUrl +
+            (APP_SYSTEM.apiAuthUrl.indexOf("?") >= 0 ? "&" : "?") +
+            "warm=" + Date.now();
+        calentamientoServidor = fetch(url, {
+            mode: "no-cors",
+            cache: "no-store",
+            credentials: "omit"
+        }).catch(function () {
+            // Es solo un calentamiento: si falla, el login lo reintenta.
+        }).then(function () {
+            calentamientoServidor = null;
+        });
+        return calentamientoServidor;
+    }
+
+    // Apps Script Web Apps hacen redirección 302 desde /exec; en POST muchos
+    // navegadores convierten esa redirección en GET y se pierde el cuerpo, por lo
+    // que el login nunca llegaba al servidor. Usamos JSONP directo por GET: los
+    // parámetros de consulta se conservan en la redirección y la respuesta vuelve
+    // como JavaScript ejecutable, sin depender de CORS ni de iframes.
     function llamar(accion, datos) {
         return new Promise(resolve => {
             if (!habilitado()) {
@@ -216,16 +241,14 @@
 
             const nonce = nuevoNonce();
             const cb = "crearteAuthCb_" + nonce.replace(/[^A-Za-z0-9_$]/g, "_");
-            const timeoutMs = 25000;
-            const mensajeError = "No se pudo contactar con el servidor de usuarios. Revisa la URL del Web App y vuelve a intentar.";
+            const timeoutMs = 45000;
+            const mensajeError = "No se pudo contactar con el servidor de usuarios. Revisa la URL del Web App, verifica que esté desplegado y vuelve a intentar.";
             let terminado = false;
             let script = null;
             let timer = null;
-            let pollTimer = null;
 
             function limpiar() {
                 if (timer) window.clearTimeout(timer);
-                if (pollTimer) window.clearTimeout(pollTimer);
                 if (script && script.parentNode) script.parentNode.removeChild(script);
                 try { delete window[cb]; } catch (err) { window[cb] = undefined; }
             }
@@ -234,58 +257,46 @@
                 if (terminado) return;
                 terminado = true;
                 limpiar();
-                resolve(resultado);
-            }
-
-            function consultar() {
-                if (terminado) return;
-                if (script && script.parentNode) script.parentNode.removeChild(script);
-                script = document.createElement("script");
-                script.async = true;
-                script.src = APP_SYSTEM.apiAuthUrl +
-                    (APP_SYSTEM.apiAuthUrl.indexOf("?") >= 0 ? "&" : "?") +
-                    "accion=resultado&nonce=" + encodeURIComponent(nonce) +
-                    "&cb=" + encodeURIComponent(cb) + "&_=" + Date.now();
-                script.onerror = function () {
-                    finalizar({ ok: false, mensaje: mensajeError });
-                };
-                document.head.appendChild(script);
+                resolve(resultado && typeof resultado === "object" ? resultado : { ok: false, mensaje: mensajeError });
             }
 
             window[cb] = function (respuesta) {
-                if (!respuesta || respuesta.nonce !== nonce) return;
-                if (respuesta.pendiente) {
-                    pollTimer = window.setTimeout(consultar, 400);
+                if (!respuesta) {
+                    finalizar({ ok: false, mensaje: mensajeError });
                     return;
                 }
-                finalizar(respuesta.resultado || { ok: false, mensaje: mensajeError });
+                // Compatibilidad con respuestas antiguas del patrón POST+poll.
+                if (respuesta.pendiente) return finalizar({ ok: false, mensaje: mensajeError });
+                if (Object.prototype.hasOwnProperty.call(respuesta, "resultado")) {
+                    finalizar(respuesta.resultado || { ok: false, mensaje: mensajeError });
+                    return;
+                }
+                finalizar(respuesta);
             };
 
             timer = window.setTimeout(() => {
                 finalizar({ ok: false, mensaje: mensajeError });
             }, timeoutMs);
 
-            // POST "no-cors": la respuesta es opaca, pero el Web App procesa la
-            // acción y guarda el resultado. Después se lee con JSONP por nonce.
             try {
-                const cuerpo = new URLSearchParams();
-                cuerpo.append("payload", JSON.stringify({ accion: accion, datos: datos || {}, nonce: nonce }));
-                const enviado = typeof navigator.sendBeacon === "function" &&
-                    navigator.sendBeacon(APP_SYSTEM.apiAuthUrl, cuerpo);
-                if (!enviado) {
-                    fetch(APP_SYSTEM.apiAuthUrl, {
-                        method: "POST",
-                        mode: "no-cors",
-                        credentials: "omit",
-                        body: cuerpo
-                    }).catch(function () { /* la respuesta es opaca; se consulta por JSONP */ });
-                }
+                const params = new URLSearchParams();
+                params.set("accion", String(accion || ""));
+                params.set("datos", JSON.stringify(datos || {}));
+                params.set("cb", cb);
+                params.set("_", String(Date.now()));
+
+                script = document.createElement("script");
+                script.async = true;
+                script.src = APP_SYSTEM.apiAuthUrl +
+                    (APP_SYSTEM.apiAuthUrl.indexOf("?") >= 0 ? "&" : "?") +
+                    params.toString();
+                script.onerror = function () {
+                    finalizar({ ok: false, mensaje: mensajeError });
+                };
+                document.head.appendChild(script);
             } catch (err) {
                 finalizar({ ok: false, mensaje: mensajeError });
-                return;
             }
-
-            pollTimer = window.setTimeout(consultar, 700);
         });
     }
 
@@ -330,7 +341,12 @@
         if (btn) btn.disabled = true;
         textoEstado("login-estado", "Verificando…", false);
 
+        const avisoLento = window.setTimeout(function () {
+            textoEstado("login-estado", "El servidor de usuarios está iniciando. Espera unos segundos…", false);
+        }, 3500);
+
         const respuesta = await llamar("login", { usuario: usuario, clave: clave });
+        window.clearTimeout(avisoLento);
         if (btn) btn.disabled = false;
 
         if (!respuesta.ok) {

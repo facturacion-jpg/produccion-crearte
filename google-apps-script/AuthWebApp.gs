@@ -35,9 +35,37 @@ const AUTH_ROLES = ["ADMIN", "FICHAS", "TELAS", "INSUMOS", "PLANTA", "LECTURA"];
 
 function doGet(e) {
     const params = (e && e.parameter) || {};
-    if (String(params.accion || "") === "resultado") {
+    const accion = String(params.accion || "");
+
+    if (accion === "resultado") {
         return entregarResultado(String(params.nonce || ""), String(params.cb || ""));
     }
+
+    // Llamada directa por JSONP (GET). Evita el problema de POST + redirección
+    // 302 de Google Apps Script, donde algunos navegadores convierten el POST en
+    // GET y se pierde el cuerpo. Los parámetros GET sí se conservan.
+    if (accion && String(params.cb || "")) {
+        let datos = {};
+        try {
+            if (params.datos) {
+                datos = JSON.parse(String(params.datos));
+            } else if (params.payload) {
+                const payload = JSON.parse(String(params.payload));
+                datos = (payload && payload.datos) || {};
+            }
+        } catch (err) {
+            return responderJsonp({ ok: false, mensaje: "Datos inválidos." }, String(params.cb || ""));
+        }
+
+        let resultado;
+        try {
+            resultado = manejarAuth({ accion: accion, datos: datos });
+        } catch (err) {
+            resultado = { ok: false, mensaje: String(err && err.message ? err.message : err) };
+        }
+        return responderJsonp(resultado, String(params.cb || ""));
+    }
+
     return HtmlService.createHtmlOutput(
         "<pre>AuthWebApp activo. Use la URL /exec desde js/config.js (APP_SYSTEM.apiAuthUrl).</pre>"
     );
