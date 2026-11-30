@@ -209,21 +209,34 @@
     // Script puede tardar en arrancar la primera petición después de un tiempo
     // sin uso; este GET evita que ese arranque lo pague el primer login.
     let calentamientoServidor = null;
+    let sondeoTransporte = null;
+    let transporteDirecto = null; // null = sin probar, false = solo POST+poll
     function calentarServidor() {
         if (!habilitado() || typeof fetch !== "function") return null;
-        if (calentamientoServidor) return calentamientoServidor;
-        const url = APP_SYSTEM.apiAuthUrl +
-            (APP_SYSTEM.apiAuthUrl.indexOf("?") >= 0 ? "&" : "?") +
-            "warm=" + Date.now();
-        calentamientoServidor = fetch(url, {
-            mode: "no-cors",
-            cache: "no-store",
-            credentials: "omit"
-        }).catch(function () {
-            // Es solo un calentamiento: si falla, el login lo reintenta.
-        }).then(function () {
-            calentamientoServidor = null;
-        });
+        if (!calentamientoServidor) {
+            const url = APP_SYSTEM.apiAuthUrl +
+                (APP_SYSTEM.apiAuthUrl.indexOf("?") >= 0 ? "&" : "?") +
+                "warm=" + Date.now();
+            calentamientoServidor = fetch(url, {
+                mode: "no-cors",
+                cache: "no-store",
+                credentials: "omit"
+            }).catch(function () {
+                // Es solo un calentamiento: si falla, el login lo reintenta.
+            }).then(function () {
+                calentamientoServidor = null;
+            });
+        }
+        // Mientras la persona escribe, se averigua si el Web App publicado
+        // acepta la llamada directa. Así el login no paga ese intento fallido.
+        if (transporteDirecto === null && !sondeoTransporte) {
+            sondeoTransporte = jsonp({ accion: "probe" }, 12000).then(respuesta => {
+                sondeoTransporte = null;
+                if (transporteDirecto === null) {
+                    transporteDirecto = !!(respuesta && !respuesta.__fallo);
+                }
+            });
+        }
         return calentamientoServidor;
     }
 
@@ -306,18 +319,20 @@
 
     // Protocolo de la implementación antigua: el POST no se lee (CORS), el
     // servidor guarda el resultado en caché 60 s y se consulta con el nonce.
+    // Cada consulta tarda ~2 s, así que se lanzan solapadas cada segundo y la
+    // primera respuesta válida gana.
     function consultaLegado(accion, datos) {
         return new Promise(resolve => {
             const nonce = nuevoNonce();
             const payload = JSON.stringify({ accion: accion, datos: datos || {}, nonce: nonce });
             const limite = Date.now() + 45000;
             let terminado = false;
-            let timer = null;
+            let intervalo = null;
 
             function finalizar(resultado) {
                 if (terminado) return;
                 terminado = true;
-                if (timer) window.clearTimeout(timer);
+                if (intervalo) window.clearInterval(intervalo);
                 resolve(resultado);
             }
 
@@ -341,16 +356,8 @@
                     finalizar({ ok: false, mensaje: MENSAJE_SIN_CONTACTO });
                     return;
                 }
-                jsonp({ accion: "resultado", nonce: nonce }, 15000).then(respuesta => {
-                    if (terminado) return;
-                    if (!respuesta || respuesta.__fallo) {
-                        timer = window.setTimeout(sondear, 2500);
-                        return;
-                    }
-                    if (respuesta.pendiente) {
-                        timer = window.setTimeout(sondear, 1500);
-                        return;
-                    }
+                jsonp({ accion: "resultado", nonce: nonce }, 6000).then(respuesta => {
+                    if (terminado || !respuesta || respuesta.__fallo || respuesta.pendiente) return;
                     if (Object.prototype.hasOwnProperty.call(respuesta, "resultado")) {
                         finalizar(respuesta.resultado || { ok: false, mensaje: MENSAJE_SIN_CONTACTO });
                         return;
@@ -360,6 +367,7 @@
             }
 
             sondear();
+            intervalo = window.setInterval(sondear, 1000);
         });
     }
 
@@ -367,8 +375,33 @@
         if (!habilitado()) {
             return Promise.resolve({ ok: false, mensaje: "La URL del Web App de autenticación no está configurada." });
         }
+        if (transporteDirecto === false) {
+            return consultaLegado(accion, datos);
+        }
         return consultaDirecta(accion, datos).then(respuesta => {
-            return respuesta || consultaLegado(accion, datos);
+            if (respuesta) {
+                transporteDirecto = true;
+                return respuesta;
+            }
+            transporteDirecto = false;
+            return consultaLegado(accion, datos);
+        });
+    }
+
+    // La sesión guardada se usa de inmediato y se revalida en segundo plano:
+    // la app abre sin esperar la ida y vuelta a Apps Script. Si el servidor
+    // responde que el token ya no sirve, se cierra la sesión y vuelve el login.
+    function validarSesionEnSegundoPlano(guardada) {
+        llamar("validar", { token: guardada.token }).then(respuesta => {
+            if (!sesion || sesion.token !== guardada.token) return;
+            if (respuesta.ok && respuesta.sesion) {
+                guardarSesion(Object.assign({}, respuesta.sesion, { token: guardada.token }));
+                return;
+            }
+            if (/sesi[oó]n|token|vencid|inv[aá]lid/i.test(String(respuesta.mensaje || ""))) {
+                limpiarSesion();
+                window.location.reload();
+            }
         });
     }
 
@@ -381,16 +414,12 @@
 
         const guardada = leerSesion();
         if (guardada) {
-            mostrarOverlay("Validando sesión…");
-            const respuesta = await llamar("validar", { token: guardada.token });
-            if (respuesta.ok && respuesta.sesion) {
-                guardarSesion(Object.assign({}, respuesta.sesion, { token: guardada.token }));
-                await conectarFirebase(respuesta.sesion);
-                programarRenovacionFirebase();
-                ocultarOverlay();
-                return sesion;
-            }
-            limpiarSesion();
+            sesion = guardada;
+            calentarServidor();
+            programarRenovacionFirebase();
+            validarSesionEnSegundoPlano(guardada);
+            await conectarFirebase(guardada);
+            return sesion;
         }
 
         mostrarOverlay();
