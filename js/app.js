@@ -15,6 +15,7 @@ let appFirmas = DataStore.load(DataStore.KEYS.FIRMAS, {});
 let appFirmasDespachos = DataStore.load(DataStore.KEYS.FIRMAS_DESPACHOS, {});
 
 let currentRole = "central";
+const TODAS_LAS_PLANTAS = "__ALL__";
 let activePlantaId = appPlantas[0]?.id || "";
 let activeBodegaArea = "ALL";
 let pendingCommitCallback = null;
@@ -47,6 +48,11 @@ window.addEventListener("DOMContentLoaded", async () => {
 });
 
 function inicializarApp() {
+    // El administrador abre la vista de planta con el consolidado de todas las plantas.
+    if (conAuth()) {
+        const s = Auth.sesion();
+        if (s && s.rol === "ADMIN" && appPlantas.length > 0) activePlantaId = TODAS_LAS_PLANTAS;
+    }
     populatePlantasSelectors();
     loadConfigForm();
     renderConfigPlantasList();
@@ -242,7 +248,7 @@ function aplicarPermisosAuth() {
     const fichaCard = document.getElementById("ficha-form-card");
     if (fichaCard) fichaCard.classList.toggle("hidden", !puedeHacer("fichas"));
     const solicitudCard = document.getElementById("plt-solicitud-card");
-    if (solicitudCard) solicitudCard.classList.toggle("hidden", !puedeHacer("solicitar"));
+    if (solicitudCard) solicitudCard.classList.toggle("hidden", !puedeHacer("solicitar") || activePlantaId === TODAS_LAS_PLANTAS);
 
     const filtros = {
         ALL: document.getElementById("bod-filter-ALL"),
@@ -359,9 +365,15 @@ function populatePlantasSelectors() {
         `<option value="${p.id}">${p.nombre} (${String(p.ciudad || "").split("-")[0].trim()})</option>`
     ).join("");
 
+    const s = conAuth() ? Auth.sesion() : null;
+    const puedeVerTodas = !s || s.rol !== "PLANTA";
+    const opcionTodas = `<option value="${TODAS_LAS_PLANTAS}">Todas las plantas (consolidado)</option>`;
+
     fsSelect.innerHTML = optionsHtml;
-    activeSelect.innerHTML = optionsHtml;
-    if (appPlantas.some(p => p.id === activePlantaId)) {
+    activeSelect.innerHTML = (puedeVerTodas ? opcionTodas : "") + optionsHtml;
+    if (activePlantaId === TODAS_LAS_PLANTAS && puedeVerTodas) {
+        activeSelect.value = TODAS_LAS_PLANTAS;
+    } else if (appPlantas.some(p => p.id === activePlantaId)) {
         activeSelect.value = activePlantaId;
     }
     syncPlantaEmail();
@@ -387,9 +399,13 @@ function onActivePlantaChange() {
     const planta = appPlantas.find(p => p.id === activePlantaId);
     const ciudadEl = document.getElementById("active-planta-ciudad");
     if (ciudadEl) {
-        ciudadEl.textContent = planta
-            ? `${planta.ciudad} • Contacto: ${planta.contacto} (${planta.email}) • Cel: ${planta.celular || "—"}`
-            : "Registra una planta externa en Configuración para comenzar.";
+        if (activePlantaId === TODAS_LAS_PLANTAS) {
+            ciudadEl.textContent = "Vista consolidada: solicitudes de todas las plantas y su estado de despacho";
+        } else {
+            ciudadEl.textContent = planta
+                ? `${planta.ciudad} • Contacto: ${planta.contacto} (${planta.email}) • Cel: ${planta.celular || "—"}`
+                : "Registra una planta externa en Configuración para comenzar.";
+        }
     }
     renderPlantaView();
 }
@@ -1133,14 +1149,35 @@ function handlePreviewSolicitudPlanta(e) {
 }
 
 function renderPlantaView() {
-    const myFichas = appFichas.filter(f => f.plantaId === activePlantaId);
-    const mySolicitudes = appSolicitudes.filter(s => s.plantaId === activePlantaId);
+    const verTodas = activePlantaId === TODAS_LAS_PLANTAS;
+    const myFichas = verTodas ? [] : appFichas.filter(f => f.plantaId === activePlantaId);
 
-    document.getElementById("plt-fichas-count").textContent = myFichas.length;
+    const filtroEl = document.getElementById("plt-pedidos-filtro");
+    if (filtroEl) filtroEl.classList.toggle("hidden", !verTodas);
+    const estadoFiltro = verTodas && filtroEl ? filtroEl.value : "ALL";
+
+    let mySolicitudes = verTodas
+        ? appSolicitudes.slice().sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")))
+        : appSolicitudes.filter(s => s.plantaId === activePlantaId);
+    if (estadoFiltro !== "ALL") {
+        mySolicitudes = mySolicitudes.filter(s => (s.estado || "Pendiente") === estadoFiltro);
+    }
+
+    const tituloEl = document.getElementById("plt-pedidos-titulo");
+    if (tituloEl) tituloEl.textContent = verTodas ? "Solicitudes de Todas las Plantas" : "Mis Solicitudes de Material";
+    const colPlanta = document.getElementById("plt-col-planta");
+    if (colPlanta) colPlanta.classList.toggle("hidden", !verTodas);
+
+    const solicitudCard = document.getElementById("plt-solicitud-card");
+    if (solicitudCard) solicitudCard.classList.toggle("hidden", verTodas || !puedeHacer("solicitar"));
+
+    document.getElementById("plt-fichas-count").textContent = verTodas ? "Todas" : myFichas.length;
     document.getElementById("refs-planta-datalist").innerHTML = myFichas.map(f => `<option value="${f.referencia}">${f.prenda}</option>`).join("");
 
     const grid = document.getElementById("plt-fichas-grid");
-    if (myFichas.length === 0) {
+    if (verTodas) {
+        grid.innerHTML = `<div class="p-6 rounded-xl border border-dashed border-zinc-300 text-center text-zinc-400 text-xs">Estás viendo el consolidado de todas las plantas. Selecciona una planta específica en "Planta Activa" para ver sus fichas y solicitar materiales.</div>`;
+    } else if (myFichas.length === 0) {
         grid.innerHTML = `<div class="p-6 rounded-xl border border-dashed border-zinc-300 text-center text-zinc-400 text-xs">Esta planta externa aún no tiene fichas técnicas asignadas.</div>`;
     } else {
         grid.innerHTML = myFichas.map(f => {
@@ -1211,7 +1248,12 @@ function renderPlantaView() {
 
     const tbody = document.getElementById("plt-pedidos-tbody");
     if (mySolicitudes.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-zinc-400 text-xs">No has realizado solicitudes desde esta planta.</td></tr>`;
+        const mensajeVacio = verTodas
+            ? (estadoFiltro === "ALL"
+                ? "Ninguna planta ha registrado solicitudes de material."
+                : `No hay solicitudes ${estadoFiltro === "Despachado" ? "despachadas" : "pendientes"} en las plantas.`)
+            : "No has realizado solicitudes desde esta planta.";
+        tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-zinc-400 text-xs">${mensajeVacio}</td></tr>`;
     } else {
         tbody.innerHTML = mySolicitudes.map(s => {
             const areaBadge = s.area === "TELA"
@@ -1239,6 +1281,10 @@ function renderPlantaView() {
                     <td class="py-3 px-4">
                         <div class="font-extrabold text-xs text-zinc-950">${s.id}</div>
                         <div class="text-[11px] text-zinc-400">${s.fecha}</div>
+                    </td>
+                    <td class="py-3 px-4 plt-col-planta ${verTodas ? "" : "hidden"}">
+                        <div class="font-extrabold text-xs text-zinc-950">${escapeHtml(nombrePlantaRegistro(s))}</div>
+                        <div class="text-[11px] text-zinc-400 font-mono">${escapeHtml(s.plantaId || "")}</div>
                     </td>
                     <td class="py-3 px-4">${areaBadge}</td>
                     <td class="py-3 px-4">

@@ -657,15 +657,23 @@
 
             <!-- Historial de solicitudes de la planta activa -->
             <div class="bg-white rounded-2xl border border-zinc-200 shadow-sm overflow-hidden">
-                <div class="p-4 sm:p-5 border-b border-zinc-100">
-                    <h3 class="font-extrabold text-zinc-950">Mis Solicitudes de Material</h3>
-                    <p class="text-xs text-zinc-500">Estado de cada ticket y remisión de despacho correspondiente</p>
+                <div class="p-4 sm:p-5 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                        <h3 id="plt-pedidos-titulo" class="font-extrabold text-zinc-950">Mis Solicitudes de Material</h3>
+                        <p class="text-xs text-zinc-500">Estado de cada ticket y remisión de despacho correspondiente</p>
+                    </div>
+                    <select id="plt-pedidos-filtro" onchange="renderPlantaView()" class="hidden text-xs rounded-xl border border-zinc-300 bg-zinc-50 px-3.5 py-2.5 sm:py-2 font-bold text-zinc-800 outline-none">
+                        <option value="ALL">Todos los estados</option>
+                        <option value="Pendiente">Pendientes</option>
+                        <option value="Despachado">Despachados</option>
+                    </select>
                 </div>
                 <div class="overflow-x-auto">
                     <table class="w-full min-w-[760px] text-left border-collapse">
                         <thead>
                             <tr class="bg-zinc-900 text-[11px] font-bold uppercase text-yellow-400">
                                 <th class="py-3 px-4">Ticket / Fecha</th>
+                                <th id="plt-col-planta" class="py-3 px-4 hidden">Planta</th>
                                 <th class="py-3 px-4">Bodega</th>
                                 <th class="py-3 px-4">Referencia / Motivo</th>
                                 <th class="py-3 px-4">Materiales</th>
