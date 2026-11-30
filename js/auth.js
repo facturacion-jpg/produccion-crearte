@@ -229,20 +229,31 @@
 
     // Apps Script Web Apps hacen redirección 302 desde /exec; en POST muchos
     // navegadores convierten esa redirección en GET y se pierde el cuerpo, por lo
-    // que el login nunca llegaba al servidor. Usamos JSONP directo por GET: los
-    // parámetros de consulta se conservan en la redirección y la respuesta vuelve
-    // como JavaScript ejecutable, sin depender de CORS ni de iframes.
-    function llamar(accion, datos) {
-        return new Promise(resolve => {
-            if (!habilitado()) {
-                resolve({ ok: false, mensaje: "La URL del Web App de autenticación no está configurada." });
-                return;
-            }
+    // que el login nunca llegaba al servidor. Primero se intenta JSONP por GET
+    // directo: los parámetros de consulta se conservan en la redirección y la
+    // respuesta vuelve como JavaScript ejecutable, sin CORS ni iframes.
+    // Si la implementación publicada todavía no soporta esa acción por GET
+    // devuelve HTML, el <script> falla y se usa el protocolo anterior: POST
+    // opaco + sondeo por JSONP con nonce.
+    const MENSAJE_SIN_CONTACTO = "No se pudo contactar con el servidor de usuarios. Revisa la URL del Web App, verifica que esté desplegado y vuelve a intentar.";
 
+    function urlConParametros(consulta) {
+        return APP_SYSTEM.apiAuthUrl +
+            (APP_SYSTEM.apiAuthUrl.indexOf("?") >= 0 ? "&" : "?") +
+            consulta.toString();
+    }
+
+    // Carga una respuesta JSONP como <script>. Resuelve { __fallo: true } si el
+    // servidor no devolvió JavaScript (implementación antigua, error de red o
+    // tiempo agotado).
+    function jsonp(params, timeoutMs) {
+        return new Promise(resolve => {
             const nonce = nuevoNonce();
             const cb = "crearteAuthCb_" + nonce.replace(/[^A-Za-z0-9_$]/g, "_");
-            const timeoutMs = 45000;
-            const mensajeError = "No se pudo contactar con el servidor de usuarios. Revisa la URL del Web App, verifica que esté desplegado y vuelve a intentar.";
+            const consulta = new URLSearchParams(params);
+            consulta.set("cb", cb);
+            consulta.set("_", String(Date.now()));
+
             let terminado = false;
             let script = null;
             let timer = null;
@@ -257,46 +268,107 @@
                 if (terminado) return;
                 terminado = true;
                 limpiar();
-                resolve(resultado && typeof resultado === "object" ? resultado : { ok: false, mensaje: mensajeError });
+                resolve(resultado);
             }
 
             window[cb] = function (respuesta) {
-                if (!respuesta) {
-                    finalizar({ ok: false, mensaje: mensajeError });
-                    return;
-                }
-                // Compatibilidad con respuestas antiguas del patrón POST+poll.
-                if (respuesta.pendiente) return finalizar({ ok: false, mensaje: mensajeError });
-                if (Object.prototype.hasOwnProperty.call(respuesta, "resultado")) {
-                    finalizar(respuesta.resultado || { ok: false, mensaje: mensajeError });
-                    return;
-                }
-                finalizar(respuesta);
+                finalizar(respuesta && typeof respuesta === "object" ? respuesta : { __fallo: true });
             };
 
-            timer = window.setTimeout(() => {
-                finalizar({ ok: false, mensaje: mensajeError });
-            }, timeoutMs);
+            timer = window.setTimeout(() => finalizar({ __fallo: true }), timeoutMs);
 
             try {
-                const params = new URLSearchParams();
-                params.set("accion", String(accion || ""));
-                params.set("datos", JSON.stringify(datos || {}));
-                params.set("cb", cb);
-                params.set("_", String(Date.now()));
-
                 script = document.createElement("script");
                 script.async = true;
-                script.src = APP_SYSTEM.apiAuthUrl +
-                    (APP_SYSTEM.apiAuthUrl.indexOf("?") >= 0 ? "&" : "?") +
-                    params.toString();
+                script.src = urlConParametros(consulta);
                 script.onerror = function () {
-                    finalizar({ ok: false, mensaje: mensajeError });
+                    finalizar({ __fallo: true });
                 };
                 document.head.appendChild(script);
             } catch (err) {
-                finalizar({ ok: false, mensaje: mensajeError });
+                finalizar({ __fallo: true });
             }
+        });
+    }
+
+    function consultaDirecta(accion, datos) {
+        return jsonp({
+            accion: String(accion || ""),
+            datos: JSON.stringify(datos || {})
+        }, 45000).then(respuesta => {
+            if (!respuesta || respuesta.__fallo) return null;
+            if (Object.prototype.hasOwnProperty.call(respuesta, "resultado")) {
+                return respuesta.resultado || { ok: false, mensaje: MENSAJE_SIN_CONTACTO };
+            }
+            return respuesta;
+        });
+    }
+
+    // Protocolo de la implementación antigua: el POST no se lee (CORS), el
+    // servidor guarda el resultado en caché 60 s y se consulta con el nonce.
+    function consultaLegado(accion, datos) {
+        return new Promise(resolve => {
+            const nonce = nuevoNonce();
+            const payload = JSON.stringify({ accion: accion, datos: datos || {}, nonce: nonce });
+            const limite = Date.now() + 45000;
+            let terminado = false;
+            let timer = null;
+
+            function finalizar(resultado) {
+                if (terminado) return;
+                terminado = true;
+                if (timer) window.clearTimeout(timer);
+                resolve(resultado);
+            }
+
+            try {
+                fetch(APP_SYSTEM.apiAuthUrl, {
+                    method: "POST",
+                    mode: "no-cors",
+                    cache: "no-store",
+                    credentials: "omit",
+                    body: new URLSearchParams({ payload: payload })
+                }).catch(function () {
+                    // El sondeo reporta el error si el POST nunca llega.
+                });
+            } catch (err) {
+                // El sondeo decide el resultado final.
+            }
+
+            function sondear() {
+                if (terminado) return;
+                if (Date.now() > limite) {
+                    finalizar({ ok: false, mensaje: MENSAJE_SIN_CONTACTO });
+                    return;
+                }
+                jsonp({ accion: "resultado", nonce: nonce }, 15000).then(respuesta => {
+                    if (terminado) return;
+                    if (!respuesta || respuesta.__fallo) {
+                        timer = window.setTimeout(sondear, 2500);
+                        return;
+                    }
+                    if (respuesta.pendiente) {
+                        timer = window.setTimeout(sondear, 1500);
+                        return;
+                    }
+                    if (Object.prototype.hasOwnProperty.call(respuesta, "resultado")) {
+                        finalizar(respuesta.resultado || { ok: false, mensaje: MENSAJE_SIN_CONTACTO });
+                        return;
+                    }
+                    finalizar(respuesta);
+                });
+            }
+
+            sondear();
+        });
+    }
+
+    function llamar(accion, datos) {
+        if (!habilitado()) {
+            return Promise.resolve({ ok: false, mensaje: "La URL del Web App de autenticación no está configurada." });
+        }
+        return consultaDirecta(accion, datos).then(respuesta => {
+            return respuesta || consultaLegado(accion, datos);
         });
     }
 

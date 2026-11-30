@@ -253,7 +253,7 @@ Estado actual del despliegue:
 - Hoja de usuarios: `https://docs.google.com/spreadsheets/d/1Efb3Aa5lJhfq7FyYNQSNFfWOqoRHl6lr_vi895QDf7k/edit`
 - Ya existe el usuario `ADMIN` creado con la hoja; los accesos nuevos los da ese administrador.
 
-> Nota técnica: Apps Script no permite CORS y envía `X-Frame-Options`, así que el navegador no puede leer la respuesta del Web App. El cliente envía la acción con `navigator.sendBeacon` (o `fetch` de respaldo) y obtiene el resultado con JSONP usando un nonce. La clave viaja en el cuerpo de un POST, nunca en la URL.
+> Nota técnica: Apps Script no permite CORS y envía `X-Frame-Options`, así que el navegador no puede leer la respuesta del Web App. El cliente primero llama por JSONP GET (respuesta ejecutable como `<script>`, sin CORS) y, si la implementación publicada todavía no soporta esa acción por GET, cae automáticamente al protocolo anterior: POST opaco + sondeo del resultado por JSONP con nonce. Al desplegar una versión nueva del Web App se usa la ruta directa, que es la más rápida.
 
 Si `APP_SYSTEM.apiAuthUrl` queda vacío, el login se desactiva y la app entra directamente (útil mientras terminas la configuración).
 
