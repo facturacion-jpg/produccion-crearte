@@ -165,6 +165,11 @@
         return llamar("registrarFirma", Object.assign({}, datos || {}, { tokenSesion: tokenSesion }));
     }
 
+    function registrarFirmaSheets(datos) {
+        // Respaldo no bloqueante en Google Sheets. No afecta la firma en Firebase.
+        return llamar("registrarFirmaSheets", datos || {}).catch(function () { return { ok: false }; });
+    }
+
     function textoEstado(id, mensaje, esError) {
         const el = document.getElementById(id);
         if (!el) return;
@@ -681,6 +686,7 @@
         conectarFirebase: conectarFirebase,
         solicitarTokenFirma: solicitarTokenFirma,
         registrarFirmaPublica: registrarFirmaPublica,
+        registrarFirmaSheets: registrarFirmaSheets,
         tiene: tiene,
         vistasPermitidas: vistasPermitidas,
         puedeDespacharArea: puedeDespacharArea,

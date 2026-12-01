@@ -663,6 +663,111 @@ function escapeHtml(value) {
     }[char]));
 }
 
+function esEnlaceWeb(valor) {
+    return /^https?:\/\//i.test(String(valor || "").trim());
+}
+
+function enlaceArchivoHtml(valor, icono) {
+    const texto = escapeHtml(valor);
+    if (esEnlaceWeb(valor)) {
+        return `<a href="${escapeHtml(valor)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 text-xs font-semibold hover:bg-sky-100" title="Abrir en nueva pestaña">
+            <i data-lucide="${icono}" class="w-3.5 h-3.5"></i> ${texto} <i data-lucide="external-link" class="w-3 h-3"></i>
+        </a>`;
+    }
+    return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-800 text-xs font-semibold">
+        <i data-lucide="${icono}" class="w-3.5 h-3.5 text-yellow-600"></i> ${texto}
+    </span>`;
+}
+
+// Subir PDF a Google Drive y devolver el enlace compartible.
+// Usa el mismo transporte que el login: POST opaco + sondeo JSONP con nonce,
+// porque el Web App de Apps Script no devuelve cabeceras CORS.
+function esperarMs(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function consultarResultadoSubida(nonce) {
+    return new Promise(resolve => {
+        const cb = "creartePdfCb_" + nonce.replace(/[^A-Za-z0-9_$]/g, "_");
+        const consulta = new URLSearchParams({ accion: "resultado", nonce: nonce, cb: cb, _: String(Date.now()) });
+        const url = APP_SYSTEM.apiAuthUrl +
+            (APP_SYSTEM.apiAuthUrl.indexOf("?") >= 0 ? "&" : "?") +
+            consulta.toString();
+        let terminado = false;
+        let script = null;
+        let timer = null;
+
+        function finalizar(valor) {
+            if (terminado) return;
+            terminado = true;
+            if (timer) window.clearTimeout(timer);
+            if (script && script.parentNode) script.parentNode.removeChild(script);
+            try { delete window[cb]; } catch (err) { window[cb] = undefined; }
+            resolve(valor);
+        }
+
+        window[cb] = function (respuesta) {
+            finalizar(respuesta && typeof respuesta === "object" ? respuesta : null);
+        };
+        timer = window.setTimeout(() => finalizar(null), 8000);
+
+        script = document.createElement("script");
+        script.async = true;
+        script.src = url;
+        script.onerror = function () { finalizar(null); };
+        document.head.appendChild(script);
+    });
+}
+
+async function subirPDFADrive(nombre, base64, mime) {
+    if (!base64 || !APP_SYSTEM || !APP_SYSTEM.apiAuthUrl) return null;
+    const nonce = Date.now().toString(36) + Math.random().toString(36).slice(2);
+    const sesion = window.Auth && typeof Auth.sesion === "function" ? Auth.sesion() : null;
+    const payload = JSON.stringify({
+        accion: "subirPDF",
+        nonce: nonce,
+        datos: {
+            nombre: nombre || "FichaTecnica.pdf",
+            base64: base64,
+            mimeType: mime || "application/pdf",
+            tokenSesion: sesion ? sesion.token : ""
+        }
+    });
+
+    try {
+        fetch(APP_SYSTEM.apiAuthUrl, {
+            method: "POST",
+            mode: "no-cors",
+            cache: "no-store",
+            credentials: "omit",
+            body: new URLSearchParams({ payload: payload })
+        }).catch(function () {
+            // El sondeo reporta el fallo si el POST nunca llega.
+        });
+    } catch (err) {
+        // El sondeo decide el resultado final.
+    }
+
+    // Subir un PDF puede tardar; se consulta hasta 90 segundos.
+    const limite = Date.now() + 90000;
+    while (Date.now() < limite) {
+        const respuesta = await consultarResultadoSubida(nonce);
+        if (respuesta) {
+            if (respuesta.pendiente) {
+                await esperarMs(1500);
+                continue;
+            }
+            if (respuesta.resultado && respuesta.resultado.ok && respuesta.resultado.url) {
+                return respuesta.resultado.url;
+            }
+            console.warn("Drive:", (respuesta.resultado && respuesta.resultado.mensaje) || "No se pudo subir el PDF.");
+            return null;
+        }
+        await esperarMs(1500);
+    }
+    return null;
+}
+
 function formatearFechaHora(valor) {
     const fecha = valor ? new Date(valor) : null;
     if (!fecha || isNaN(fecha.getTime())) return "—";
@@ -743,7 +848,7 @@ function construirUrlFirmaSolicitud(solicitudId, token) {
 // =====================================================================
 // GESTIÓN CENTRAL: ENVÍO FICHA TÉCNICA + SALIDA
 // =====================================================================
-function handlePreviewFichaSalida(e) {
+async function handlePreviewFichaSalida(e) {
     e.preventDefault();
     if (!requierePermiso("fichas")) return;
     const plantaId = document.getElementById("fs-planta-id").value;
@@ -762,12 +867,36 @@ function handlePreviewFichaSalida(e) {
     const insumosUrl = document.getElementById("fs-insumos-file-url").value.trim();
 
     let archivoFicha = `FichaTecnica_${ref}.pdf`;
-    if (selectedPdfData) archivoFicha = selectedPdfData.nombre;
-    else if (fileUrl) archivoFicha = fileUrl;
+if (selectedPdfData) {
+        // Subir PDF a Drive si hay archivo nuevo
+        try {
+            const base64 = selectedPdfData.base64 || selectedPdfData.data || "";
+            if (base64) {
+                const urlDrive = await subirPDFADrive(selectedPdfData.nombre || "FichaTecnica", base64, selectedPdfData.mimeType || "application/pdf");
+                if (urlDrive) archivoFicha = urlDrive; // Usar URL de Drive en la orden
+            }
+        } catch (e) {
+            console.warn("No se pudo subir PDF a Drive:", e);
+        }
+    } else if (fileUrl) {
+        archivoFicha = fileUrl;
+    }
 
     let archivoInsumos = "";
-    if (selectedInsumosPdfData) archivoInsumos = selectedInsumosPdfData.nombre;
-    else if (insumosUrl) archivoInsumos = insumosUrl;
+    if (selectedInsumosPdfData) {
+        // Subir PDF a Drive si hay archivo nuevo
+        try {
+            const base64 = selectedInsumosPdfData.base64 || selectedInsumosPdfData.data || "";
+            if (base64) {
+                const urlDrive = await subirPDFADrive(selectedInsumosPdfData.nombre || "SalidaInsumos", base64, selectedInsumosPdfData.mimeType || "application/pdf");
+                if (urlDrive) archivoInsumos = urlDrive; // Usar URL de Drive en la orden
+            }
+        } catch (e) {
+            console.warn("No se pudo subir PDF a Drive:", e);
+        }
+    } else if (insumosUrl) {
+        archivoInsumos = insumosUrl;
+    }
 
     const items = extractItemsFromTable("fs-items-body");
     const now = new Date().toISOString().slice(0, 16).replace("T", " ");
@@ -919,12 +1048,8 @@ function renderCentralView() {
                     </td>
                     <td class="py-3 px-4">
                         <div class="flex flex-col gap-1">
-                            <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-800 text-xs font-semibold">
-                                <i data-lucide="file-text" class="w-3.5 h-3.5 text-yellow-600"></i> ${f.archivoFicha}
-                            </span>
-                            ${f.archivoInsumos ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-yellow-50 text-zinc-800 text-xs font-semibold">
-                                <i data-lucide="package" class="w-3.5 h-3.5 text-yellow-600"></i> ${f.archivoInsumos}
-                            </span>` : ""}
+                            ${enlaceArchivoHtml(f.archivoFicha, "file-text")}
+                            ${f.archivoInsumos ? enlaceArchivoHtml(f.archivoInsumos, "package") : ""}
                             ${appFirmas[f.id]
                                 ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold" title="Firmada por ${escapeHtml(appFirmas[f.id].nombre || "planta")}${Array.isArray(appFirmas[f.id].items) && appFirmas[f.id].items.length ? ` · ${appFirmas[f.id].items.length} ítem(s) confirmado(s)` : ""}">
                                     <i data-lucide="check-circle" class="w-3.5 h-3.5"></i> Firmada${Array.isArray(appFirmas[f.id].items) && appFirmas[f.id].items.length ? " · Ítems OK" : ""}
@@ -1210,8 +1335,9 @@ function renderPlantaView() {
                     
                     <div class="p-2.5 rounded-xl bg-white border border-zinc-200 flex items-center justify-between text-xs">
                         <span class="flex items-center gap-1.5 font-semibold text-zinc-700 truncate">
-                            <i data-lucide="file-text" class="w-3.5 h-3.5 text-yellow-600 flex-shrink-0"></i>
-                            <span class="truncate">${f.archivoFicha}</span>
+                            ${esEnlaceWeb(f.archivoFicha)
+                                ? `<a href="${escapeHtml(f.archivoFicha)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-sky-700 hover:underline"><i data-lucide="external-link" class="w-3.5 h-3.5"></i> Abrir ficha técnica</a>`
+                                : `<i data-lucide="file-text" class="w-3.5 h-3.5 text-yellow-600 flex-shrink-0"></i><span class="truncate">${escapeHtml(f.archivoFicha)}</span>`}
                         </span>
                         <button type="button" onclick="viewFichaDetail('${f.id}')" class="text-zinc-950 font-extrabold underline decoration-yellow-400 decoration-2 ml-2 flex-shrink-0">Ver Remisión</button>
                     </div>
@@ -2068,8 +2194,8 @@ function viewFichaDetail(id) {
             <div><span class="text-zinc-500 block">Referencia / Lote:</span><strong class="text-zinc-950">${f.referencia} (${f.cantidadPrendas} und)</strong></div>
             <div><span class="text-zinc-500 block">Prenda / Estilo:</span><strong class="text-zinc-950">${f.prenda} (${f.cliente})</strong></div>
             <div><span class="text-zinc-500 block">Avance Reportado:</span><strong class="text-zinc-950">${totalAvance(f)} / ${f.cantidadPrendas} und (${porcentajeAvance(f)}%)</strong></div>
-            <div class="col-span-2"><span class="text-zinc-500 block">Archivo Ficha Técnica:</span><span class="font-bold text-zinc-950">${f.archivoFicha}</span></div>
-            ${f.archivoInsumos ? `<div class="col-span-2"><span class="text-zinc-500 block">Archivo Salida de Insumos:</span><span class="font-bold text-zinc-950">${f.archivoInsumos}</span></div>` : ""}
+            <div class="col-span-2"><span class="text-zinc-500 block">Archivo Ficha Técnica:</span>${esEnlaceWeb(f.archivoFicha) ? `<a href="${escapeHtml(f.archivoFicha)}" target="_blank" rel="noopener" class="font-bold text-sky-700 hover:underline">${escapeHtml(f.archivoFicha)} <i data-lucide="external-link" class="w-3 h-3 inline"></i></a>` : `<span class="font-bold text-zinc-950">${escapeHtml(f.archivoFicha)}</span>`}</div>
+            ${f.archivoInsumos ? `<div class="col-span-2"><span class="text-zinc-500 block">Archivo Salida de Insumos:</span>${esEnlaceWeb(f.archivoInsumos) ? `<a href="${escapeHtml(f.archivoInsumos)}" target="_blank" rel="noopener" class="font-bold text-sky-700 hover:underline">${escapeHtml(f.archivoInsumos)} <i data-lucide="external-link" class="w-3 h-3 inline"></i></a>` : `<span class="font-bold text-zinc-950">${escapeHtml(f.archivoInsumos)}</span>`}</div>` : ""}
         </div>
 
         ${obtenerAvancePorTalla(f).length ? `
@@ -2291,6 +2417,7 @@ function saveConfig(e) {
 
 function resetDemoData() {
     if (!requierePermiso("configurar")) return;
+    // Limpia todo el estado local y remoto y deja la app lista para registrar plantas desde cero
     DataStore.resetAll();
     appConfig = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
     appPlantas = JSON.parse(JSON.stringify(DEFAULT_PLANTAS));
@@ -2303,7 +2430,7 @@ function resetDemoData() {
     renderConfigPlantasList();
     saveAllState();
     switchRole(currentRole);
-    showToast("Configuración inicial restaurada");
+    showToast("Aplicación limpiada: lista para registrar plantas y configuraciones desde cero");
 }
 
 function closeModal(id) {

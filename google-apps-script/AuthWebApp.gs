@@ -24,12 +24,16 @@
 
 const AUTH_SHEET_NAME = "Usuarios";
 const FIRMAS_SHEET_NAME = "FirmasPublicas";
+const FIRMAS_SHEETS_NAME = "Firmas";
 const AUTH_ENCABEZADOS = [
     "usuario", "nombre", "correo", "rol", "planta_id", "activo",
     "salt", "clave_hash", "creado_at", "creado_por"
 ];
 const FIRMAS_ENCABEZADOS = [
     "id", "token", "tipo", "planta_id", "registro_json", "creado_at"
+];
+const FIRMAS_SHEETS_ENCABEZADOS = [
+    "id", "tipo", "planta_id", "nombre", "cargo", "fecha", "items_json", "creado_at"
 ];
 const AUTH_ROLES = ["ADMIN", "FICHAS", "TELAS", "INSUMOS", "PLANTA", "LECTURA"];
 
@@ -147,7 +151,9 @@ function manejarAuth(data) {
     if (accion === "listar") return authListar(datos);
     if (accion === "cambiarClave") return authCambiarClave(datos);
     if (accion === "registrarFirma") return authRegistrarFirma(datos);
+    if (accion === "registrarFirmaSheets") return authRegistrarFirmaSheets(datos);
     if (accion === "tokenFirmaPublica") return authTokenFirmaPublica(datos);
+    if (accion === "subirPDF") return authSubirPdf(datos);
     return { ok: false, mensaje: "Acción no reconocida." };
 }
 
@@ -610,21 +616,128 @@ function authTokenFirmaPublica(datos) {
 }
 
 // -----------------------------------------------------------------------------
+// Respaldo de firmas en Google Sheets (metadatos, sin imagen).
+// No afecta la firma en Firebase: es solo un registro adicional.
+// -----------------------------------------------------------------------------
+function obtenerHojaFirmasSheets() {
+    const id = propiedad("USUARIOS_SPREADSHEET_ID");
+    if (!id) throw new Error("Configura USUARIOS_SPREADSHEET_ID.");
+    const archivo = SpreadsheetApp.openById(id);
+    let hoja = archivo.getSheetByName(FIRMAS_SHEETS_NAME);
+    if (!hoja) hoja = archivo.insertSheet(FIRMAS_SHEETS_NAME);
+    const ancho = hoja.getLastColumn();
+    const cabeceras = ancho ? hoja.getRange(1, 1, 1, ancho).getValues()[0] : [];
+    if (cabeceras.join("|") !== FIRMAS_SHEETS_ENCABEZADOS.join("|")) {
+        hoja.getRange(1, 1, 1, Math.max(ancho, FIRMAS_SHEETS_ENCABEZADOS.length)).clear();
+        hoja.getRange(1, 1, 1, FIRMAS_SHEETS_ENCABEZADOS.length).setValues([FIRMAS_SHEETS_ENCABEZADOS]);
+    }
+    return hoja;
+}
+
+function authRegistrarFirmaSheets(datos) {
+    try {
+        const id = String(datos.id || "").trim();
+        const tipo = String(datos.tipo || "ficha").trim();
+        const plantaId = String(datos.plantaId || "").trim();
+        const nombre = String(datos.nombre || "").trim();
+        const cargo = String(datos.cargo || "").trim();
+        const fecha = String(datos.fecha || new Date().toISOString());
+        let itemsJson = "";
+        try { itemsJson = JSON.stringify(datos.items || []); } catch (e) { itemsJson = "[]"; }
+        if (itemsJson.length > 45000) itemsJson = "[]";
+
+        const hoja = obtenerHojaFirmasSheets();
+        hoja.appendRow([
+            id, tipo, plantaId, nombre, cargo, fecha, itemsJson, new Date().toISOString()
+        ]);
+        return { ok: true, mensaje: "Firma registrada en Sheets." };
+    } catch (err) {
+        return { ok: false, mensaje: String(err && err.message ? err.message : err) };
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Configuración de Google Drive para PDFs.
+// CONFIG_DRIVE_PDF_ID: ID de la carpeta de Drive donde se guardarán los PDFs.
+// Si está vacío, la subida a Drive se hará en la carpeta "Raíz".
+// -----------------------------------------------------------------------------
+const CONFIG_DRIVE_PDF_ID = propiedad("CONFIG_DRIVE_PDF_ID");
+
+// -----------------------------------------------------------------------------
+// Sube un PDF (base64) a Google Drive y devuelve el enlace compartible.
+// El PDF se guarda con nombre: FICHA_{referencia}_{fecha}.pdf
+// -----------------------------------------------------------------------------
+function subirPDFADrive(nombreArchivo, base64Data, mimeType) {
+    try {
+        // Si no hay configuración de carpeta, usar Raíz.
+        var carpetaId = CONFIG_DRIVE_PDF_ID || "";
+        var carpeta = carpetaId ? DriveApp.getFolderById(carpetaId) : DriveApp.getRootFolder();
+
+        // Decodificar base64
+        var blob = Utilities.newBlob(
+            Utilities.base64Decode(base64Data),
+            mimeType || "application/pdf",
+            nombreArchivo || "FichaTecnica.pdf"
+        );
+
+        // Subir a Drive
+        var file = carpeta.createFile(blob);
+        file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+
+        // Devolver enlace completo
+        return DriveApp.getFileById(file.getId()).getDownloadUrl();
+    } catch (err) {
+        Logger.log("Error subiendo PDF a Drive: " + err);
+        return null;
+    }
+}
+
+// Acción llamada por el portal (accion=subirPDF). El PDF viaja en base64
+// dentro de los datos del transporte POST + sondeo del login.
+function authSubirPdf(datos) {
+    if (!verificarToken(datos.tokenSesion)) {
+        return { ok: false, mensaje: "Sesión vencida o inválida." };
+    }
+    var base64 = String(datos.base64 || "").replace(/^data:[^,]*,/, "");
+    var nombre = String(datos.nombre || "FichaTecnica.pdf").trim() || "FichaTecnica.pdf";
+    if (!base64) {
+        return { ok: false, mensaje: "El PDF llegó vacío." };
+    }
+    // Límite práctico de Apps Script para decodificar en memoria (~25 MB).
+    if (base64.length > 28 * 1024 * 1024) {
+        return { ok: false, mensaje: "El PDF supera el tamaño permitido (25 MB)." };
+    }
+    var url = subirPDFADrive(nombre, base64, String(datos.mimeType || "application/pdf"));
+    if (!url) {
+        return { ok: false, mensaje: "No se pudo guardar el PDF en Google Drive. Revisa CONFIG_DRIVE_PDF_ID y los permisos." };
+    }
+    return { ok: true, url: url };
+}
+
+// -----------------------------------------------------------------------------
 // Utilidad para ejecutar una vez desde el editor de Apps Script:
 // crea la hoja "Usuarios" y deja lista la configuración.
 // -----------------------------------------------------------------------------
 function inicializarAuth() {
     const hoja = obtenerHojaUsuarios();
     obtenerHojaFirmas();
+    obtenerHojaFirmasSheets();
     secretoAuth();
     if (!propiedad("USER_SETUP_KEY")) {
         PropertiesService.getScriptProperties().setProperty(
             "USER_SETUP_KEY", "Crearte-Alta-" + Utilities.getUuid().slice(0, 8)
         );
     }
+    // Configuración de Drive para PDFs: crear propiedad si no existe.
+    if (!propiedad("CONFIG_DRIVE_PDF_ID")) {
+        PropertiesService.getScriptProperties().setProperty(
+            "CONFIG_DRIVE_PDF_ID", ""
+        );
+    }
     const url = hoja.getParent().getUrl();
     Logger.log("Hoja: " + url);
     Logger.log("USER_SETUP_KEY: " + propiedad("USER_SETUP_KEY"));
+    Logger.log("CONFIG_DRIVE_PDF_ID: " + propiedad("CONFIG_DRIVE_PDF_ID") || "(vacío, usará Raíz)");
     const correoFirebase = propiedad("FIREBASE_SERVICE_CLIENT_EMAIL").trim();
     const modoFirma = propiedad("FIREBASE_SERVICE_PRIVATE_KEY").trim()
         ? "llave privada local" : "IAM signBlob (sin llave)";

@@ -128,7 +128,7 @@ Con las reglas antiguas (`.read: "auth != null"`, `.write: "auth != null"`) cual
 
 Los datos se guardan bajo `crearte_produccion/{produccion_config|produccion_plantas|produccion_fichas|produccion_solicitudes|produccion_firmas|produccion_firmas_despachos}`.
 No hay plantas predeterminadas: se registran desde **Configuración → Agregar Planta Externa**. Cada planta guarda nombre, ciudad, responsable, correo y **celular**; el celular se muestra en el panel y se incluye en los correos de ficha y despacho.
-La firma de la salida inicial se guarda aparte, en `crearte_produccion/produccion_firmas/{idFicha}`, y la firma de cada despacho de material en `crearte_produccion/produccion_firmas_despachos/{idSolicitud}`. Así no se reescribe la ficha ni la solicitud desde el celular de la planta. La plataforma escucha ambos nodos y muestra la evidencia automáticamente.
+La firma de la salida inicial se guarda aparte, en `crearte_produccion/produccion_firmas/{idFicha}`, y la firma de cada despacho de material en `crearte_produccion/produccion_firmas_despachos/{idSolicitud}`. Así no se reescribe la ficha ni la solicitud desde el celular de la planta. La plataforma escucha ambos nodos y muestra la evidencia automáticamente. El formulario de firma **no solicita cédula** (solo nombre completo, cargo y planta de referencia).
 
 Si no quieres acumular histórico, crea una limpieza programada desde Apps Script (no existe cron en un sitio estático).
 
@@ -149,9 +149,12 @@ USER_SETUP_KEY                = clave de alta del primer usuario
 AUTH_SECRET                   = se genera solo
 FIREBASE_SERVICE_CLIENT_EMAIL = correo firebase-adminsdk@... de la cuenta de servicio
 FIREBASE_SERVICE_PRIVATE_KEY  = OPCIONAL; solo si se permite descargar llaves
+CONFIG_DRIVE_PDF_ID           = ID de la carpeta de Drive donde se guardan los PDFs (vacío = Raíz de Drive)
 ```
 
 Después de pegar el código actualizado y el `appsscript.json`, autoriza el nuevo scope ejecutando `probarTokenFirebase()` desde el editor. Luego crea una nueva versión del Web App y ejecuta `inicializarAuth()` una vez. Eso crea la pestaña `FirmasPublicas` en la misma hoja de usuarios.
+
+Los PDF de ficha técnica y salida de insumos se suben a Google Drive con `subirPDFADrive()` cuando se envía la orden desde el portal. La acción del Web App es `accion=subirPDF` y reutiliza el transporte POST + sondeo del login (el enlace de Drive se guarda en `archivoFicha`/`archivoInsumos`). Cada archivo queda con permiso "cualquiera con el enlace puede ver"; si la organización bloquea ese tipo de compartir, la subida falla y la orden continúa solo con el nombre del archivo.
 
 El formulario de ficha de salida admite **dos archivos**: Ficha Técnica y Salida de Insumos. Ambos se envían en `adjuntosPdf` (arreglo). `adjuntoPdf` se mantiene solo para compatibilidad con versiones anteriores.
 
@@ -196,7 +199,7 @@ El token viaja en el código del navegador: sirve como filtro básico, **no como
 ### 5. Firma de recibido y plazo de novedades
 
 - La remisión muestra una **firma automática del despachador** con el nombre configurado en *Configuración → Bodega de Telas → Nombre para la firma automática del despachador*.
-- La planta recibe un enlace único en el correo. Al abrirlo puede dibujar la firma, escribir nombre, cédula y cargo, y confirmar el recibido.
+- La planta recibe un enlace único en el correo. Al abrirlo puede dibujar la firma, escribir nombre y cargo, y confirmar el recibido.
 - En ese mismo enlace debe marcar **Recibido (Sí/No)** y **Estado** en cada ítem de la Orden de Salida Inicial; puede añadir una observación o novedad por ítem. El formulario exige completar ambos campos en todos los materiales antes de guardar.
 - La firma **y los ítems confirmados** se guardan en Firebase (`crearte_produccion/produccion_firmas/{idFicha}`, campos `items` e `itemsConfirmadosAt`). No se reescribe la ficha completa desde el celular de la planta, para no sobrescribir cambios simultáneos de Gestión Central.
 - La plataforma escucha ese nodo e integra los valores en la remisión, los listados y la exportación CSV en tiempo real. Si se configuró `panelCentralUrl`, además se envía el evento `FIRMA_RECIBIDO_ITEMS`.
@@ -225,6 +228,7 @@ El token viaja en el código del navegador: sirve como filtro básico, **no como
 
 - Sí: cuando Telas o Insumos confirma un despacho, se envía además un correo (`tipoEvento: DESPACHO_MATERIAL_FIRMA`) a la planta solicitante (correo registrado en su ficha del panel de plantas), con copia a Ingeniería y al área que despachó.
 - Ese correo trae el enlace `firmar.html?tipo=despacho&id=...&token=...` para que la planta confirme **Recibido (Sí/No)** y **Estado** de cada material, agregue observaciones y dibuje su firma. El token se genera al despachar y queda guardado en la solicitud.
+- En `firmar.html` el firmante solo ingresa **nombre completo** y **cargo** (no se pide cédula).
 - La firma se guarda en `crearte_produccion/produccion_firmas_despachos/{idSolicitud}`. Los listados muestran **Recibido firmado: nombre**; antes de firmar muestran un enlace **Firmar recibido** solo al usuario `PLANTA` dueño de esa solicitud, y la remisión incluye la firma de la planta y la del despachador del área correspondiente. ADMIN y LECTURA ven el estado **Pendiente de firma por ...**, pero no pueden abrir el formulario de firma desde la interfaz.
 - Si la planta no tiene correo configurado, el despacho se registra igual y se avisa en consola; el enlace queda disponible al abrir la remisión.
 - Para que el botón llegue al correo, configura la **URL pública del sitio** en *Configuración → Enlaces de firma electrónica* (o `publicBaseUrl` en `js/config.js`).
