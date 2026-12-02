@@ -425,7 +425,7 @@ Mientras la API siga deshabilitada, el correo con los PDF adjuntos se envía igu
 
 ### Fase 5 — Pruebas de aceptación
 
-- [ ] **Habilitar la Drive API** y repetir la prueba `probarDrivePdf()` desde el editor; debe devolver un objeto con `url`.
+- [ ] **Habilitar la Drive API** y confirmar que la subida ya no devuelve `Permiso denegado al habilitar APIs: drive`.
 - [ ] Iniciar sesión con un usuario real (después de habilitar la API) y confirmar que entra sin quedarse en “Verificando…”.
 - [ ] Enviar una ficha con un PDF y verificar carpeta, nombre y permisos del archivo.
 - [ ] Enviar con dos PDF y verificar que ambas URL queden en la ficha y en el correo.
