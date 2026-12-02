@@ -670,7 +670,7 @@ const CONFIG_DRIVE_PDF_ID = propiedad("CONFIG_DRIVE_PDF_ID");
 function subirPDFADrive(nombreArchivo, base64Data, mimeType) {
     try {
         // Si no hay configuración de carpeta, usar Raíz.
-        var carpetaId = CONFIG_DRIVE_PDF_ID || "";
+        var carpetaId = String(CONFIG_DRIVE_PDF_ID || "").trim();
         var carpeta = carpetaId ? DriveApp.getFolderById(carpetaId) : DriveApp.getRootFolder();
 
         // Decodificar base64
@@ -682,10 +682,23 @@ function subirPDFADrive(nombreArchivo, base64Data, mimeType) {
 
         // Subir a Drive
         var file = carpeta.createFile(blob);
-        file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
 
-        // Devolver enlace completo
-        return DriveApp.getFileById(file.getId()).getDownloadUrl();
+        // Si la organización bloquea "cualquiera con el enlace", el archivo
+        // igual queda guardado y se devuelve su enlace de visualización.
+        var publico = false;
+        try {
+            file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+            publico = true;
+        } catch (errCompartir) {
+            Logger.log("El PDF se guardó, pero no se pudo compartir por enlace: " + errCompartir);
+        }
+
+        // getUrl() abre la vista del PDF; getDownloadUrl() forzaría la descarga.
+        return {
+            id: file.getId(),
+            url: file.getUrl(),
+            publico: publico
+        };
     } catch (err) {
         Logger.log("Error subiendo PDF a Drive: " + err);
         return null;
@@ -707,11 +720,11 @@ function authSubirPdf(datos) {
     if (base64.length > 28 * 1024 * 1024) {
         return { ok: false, mensaje: "El PDF supera el tamaño permitido (25 MB)." };
     }
-    var url = subirPDFADrive(nombre, base64, String(datos.mimeType || "application/pdf"));
-    if (!url) {
+    var archivo = subirPDFADrive(nombre, base64, String(datos.mimeType || "application/pdf"));
+    if (!archivo || !archivo.url) {
         return { ok: false, mensaje: "No se pudo guardar el PDF en Google Drive. Revisa CONFIG_DRIVE_PDF_ID y los permisos." };
     }
-    return { ok: true, url: url };
+    return { ok: true, url: archivo.url, id: archivo.id, publico: archivo.publico };
 }
 
 // -----------------------------------------------------------------------------

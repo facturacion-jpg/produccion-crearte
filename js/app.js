@@ -670,8 +670,8 @@ function esEnlaceWeb(valor) {
 function enlaceArchivoHtml(valor, icono) {
     const texto = escapeHtml(valor);
     if (esEnlaceWeb(valor)) {
-        return `<a href="${escapeHtml(valor)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 text-xs font-semibold hover:bg-sky-100" title="Abrir en nueva pestaña">
-            <i data-lucide="${icono}" class="w-3.5 h-3.5"></i> ${texto} <i data-lucide="external-link" class="w-3 h-3"></i>
+        return `<a href="${escapeHtml(valor)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 text-xs font-semibold hover:bg-sky-100" title="Abrir PDF en nueva pestaña">
+            <i data-lucide="${icono}" class="w-3.5 h-3.5"></i> Ver PDF <i data-lucide="external-link" class="w-3 h-3"></i>
         </a>`;
     }
     return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-800 text-xs font-semibold">
@@ -715,6 +715,7 @@ function consultarResultadoSubida(nonce) {
         script.async = true;
         script.src = url;
         script.onerror = function () { finalizar(null); };
+        script.onload = function () { finalizar(null); };
         document.head.appendChild(script);
     });
 }
@@ -758,6 +759,9 @@ async function subirPDFADrive(nombre, base64, mime) {
                 continue;
             }
             if (respuesta.resultado && respuesta.resultado.ok && respuesta.resultado.url) {
+                if (respuesta.resultado.publico === false) {
+                    console.warn("El PDF se guardó en Drive, pero el enlace no quedó público. Revisa la política de compartir del Workspace.");
+                }
                 return respuesta.resultado.url;
             }
             console.warn("Drive:", (respuesta.resultado && respuesta.resultado.mensaje) || "No se pudo subir el PDF.");
@@ -766,6 +770,24 @@ async function subirPDFADrive(nombre, base64, mime) {
         await esperarMs(1500);
     }
     return null;
+}
+
+// Nombre estable para el archivo en Drive: FICHA_REF_AAAA-MM-DD.pdf.
+// Si no hay referencia, conserva el nombre original del archivo.
+function nombreEstandarPdf(prefijo, referencia, nombreOriginal) {
+    const ref = String(referencia || "")
+        .trim()
+        .replace(/[^A-Za-z0-9_-]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 40);
+    if (!ref) return String(nombreOriginal || `${prefijo}.pdf`);
+    const hoy = new Date();
+    const fecha = [
+        hoy.getFullYear(),
+        String(hoy.getMonth() + 1).padStart(2, "0"),
+        String(hoy.getDate()).padStart(2, "0")
+    ].join("-");
+    return `${prefijo}_${ref}_${fecha}.pdf`;
 }
 
 function formatearFechaHora(valor) {
@@ -866,36 +888,37 @@ async function handlePreviewFichaSalida(e) {
     const fileUrl = document.getElementById("fs-file-url").value.trim();
     const insumosUrl = document.getElementById("fs-insumos-file-url").value.trim();
 
-    let archivoFicha = `FichaTecnica_${ref}.pdf`;
-if (selectedPdfData) {
-        // Subir PDF a Drive si hay archivo nuevo
+    // Los PDF se envían adjuntos por correo (como siempre) y además se copian a
+    // Drive. El enlace de Drive es el que queda guardado en la ficha para poder
+    // abrirlo desde la aplicación.
+    const nombreFicha = nombreEstandarPdf("FICHA", ref, selectedPdfData && selectedPdfData.nombre);
+    const nombreInsumos = nombreEstandarPdf("INSUMOS", ref, selectedInsumosPdfData && selectedInsumosPdfData.nombre);
+
+    async function guardarPdfEnDrive(datos, nombre) {
+        const base64 = datos && (datos.base64 || datos.data);
+        if (!base64) return "";
         try {
-            const base64 = selectedPdfData.base64 || selectedPdfData.data || "";
-            if (base64) {
-                const urlDrive = await subirPDFADrive(selectedPdfData.nombre || "FichaTecnica", base64, selectedPdfData.mimeType || "application/pdf");
-                if (urlDrive) archivoFicha = urlDrive; // Usar URL de Drive en la orden
-            }
-        } catch (e) {
-            console.warn("No se pudo subir PDF a Drive:", e);
+            return (await subirPDFADrive(nombre, base64, datos.mimeType || "application/pdf")) || "";
+        } catch (err) {
+            console.warn("No se pudo subir PDF a Drive:", err);
+            return "";
         }
-    } else if (fileUrl) {
-        archivoFicha = fileUrl;
     }
 
-    let archivoInsumos = "";
-    if (selectedInsumosPdfData) {
-        // Subir PDF a Drive si hay archivo nuevo
-        try {
-            const base64 = selectedInsumosPdfData.base64 || selectedInsumosPdfData.data || "";
-            if (base64) {
-                const urlDrive = await subirPDFADrive(selectedInsumosPdfData.nombre || "SalidaInsumos", base64, selectedInsumosPdfData.mimeType || "application/pdf");
-                if (urlDrive) archivoInsumos = urlDrive; // Usar URL de Drive en la orden
-            }
-        } catch (e) {
-            console.warn("No se pudo subir PDF a Drive:", e);
-        }
-    } else if (insumosUrl) {
-        archivoInsumos = insumosUrl;
+    // Se suben en paralelo para no sumar dos esperas de hasta 90 segundos.
+    if (selectedPdfData || selectedInsumosPdfData) {
+        showToast("Guardando los PDF en Google Drive…");
+    }
+    const [driveFicha, driveInsumos] = await Promise.all([
+        guardarPdfEnDrive(selectedPdfData, nombreFicha),
+        guardarPdfEnDrive(selectedInsumosPdfData, nombreInsumos)
+    ]);
+
+    let archivoFicha = driveFicha || (selectedPdfData ? nombreFicha : "") || fileUrl || nombreFicha;
+    let archivoInsumos = driveInsumos || (selectedInsumosPdfData ? nombreInsumos : "") || insumosUrl || "";
+
+    if ((selectedPdfData && !driveFicha) || (selectedInsumosPdfData && !driveInsumos)) {
+        showToast("El PDF se enviará por correo, pero no se pudo guardar en Drive. Revisa el inicio de sesión y la carpeta configurada.");
     }
 
     const items = extractItemsFromTable("fs-items-body");
@@ -918,8 +941,8 @@ if (selectedPdfData) {
         `PLANTA EXTERNA: ${planta.nombre}${planta.celular ? ` - CELULAR: ${planta.celular}` : ""}\n` +
         `REFERENCIA: ${ref} (${cantPrendas} unidades)\n` +
         `PRENDA: ${prenda} (${cliente})\n` +
-        `FICHA TÉCNICA: ${archivoFicha}\n` +
-        `SALIDA DE INSUMOS: ${archivoInsumos || "No adjunta"}\n` +
+        `FICHA TÉCNICA: ${driveFicha ? nombreFicha : archivoFicha}${driveFicha ? `\nENLACE DRIVE (FICHA TÉCNICA): ${driveFicha}` : ""}\n` +
+        `SALIDA DE INSUMOS: ${archivoInsumos ? (driveInsumos ? `${nombreInsumos}\nENLACE DRIVE (SALIDA DE INSUMOS): ${driveInsumos}` : archivoInsumos) : "No adjunta"}\n` +
         `====================================================\n\n` +
         `MATERIALES AUTORIZADOS EN SALIDA INICIAL:\n` +
         `${itemsText}\n\n` +
@@ -943,6 +966,8 @@ if (selectedPdfData) {
         emailPlanta: emailTo,
         archivoFicha: archivoFicha,
         archivoInsumos: archivoInsumos,
+        driveFichaUrl: driveFicha,
+        driveInsumosUrl: driveInsumos,
         notas: notas,
         items: items,
         firmaToken: firmaToken,
@@ -960,8 +985,8 @@ if (selectedPdfData) {
         adjuntosPdf: [selectedPdfData, selectedInsumosPdfData].filter(Boolean),
         // Compatibilidad con despliegues anteriores del Script.
         adjuntoPdf: selectedPdfData,
-        enlaceDrive: fileUrl,
-        enlacesDrive: [fileUrl, insumosUrl].filter(Boolean),
+        enlaceDrive: driveFicha || fileUrl,
+        enlacesDrive: [driveFicha || fileUrl, driveInsumos || insumosUrl].filter(Boolean),
         firmaUrl: firmaUrl,
         firmaToken: firmaToken,
         fechaLimiteNovedades: fechaLimiteNovedades
@@ -994,7 +1019,11 @@ if (selectedPdfData) {
             : `Ficha ${ftId} guardada. El correo automático falló, usa "Abrir correo"`);
     };
 
-    openEmailModal(emailTo, ccList, subject, body, [archivoFicha, archivoInsumos].filter(Boolean), false, "fichas");
+    const adjuntosVisibles = [
+        selectedPdfData ? nombreFicha : (fileUrl ? "Ficha técnica (enlace)" : ""),
+        selectedInsumosPdfData ? nombreInsumos : (insumosUrl ? "Salida de insumos (enlace)" : "")
+    ].filter(Boolean);
+    openEmailModal(emailTo, ccList, subject, body, adjuntosVisibles, false, "fichas");
 }
 
 function renderCentralView() {
@@ -2194,8 +2223,8 @@ function viewFichaDetail(id) {
             <div><span class="text-zinc-500 block">Referencia / Lote:</span><strong class="text-zinc-950">${f.referencia} (${f.cantidadPrendas} und)</strong></div>
             <div><span class="text-zinc-500 block">Prenda / Estilo:</span><strong class="text-zinc-950">${f.prenda} (${f.cliente})</strong></div>
             <div><span class="text-zinc-500 block">Avance Reportado:</span><strong class="text-zinc-950">${totalAvance(f)} / ${f.cantidadPrendas} und (${porcentajeAvance(f)}%)</strong></div>
-            <div class="col-span-2"><span class="text-zinc-500 block">Archivo Ficha Técnica:</span>${esEnlaceWeb(f.archivoFicha) ? `<a href="${escapeHtml(f.archivoFicha)}" target="_blank" rel="noopener" class="font-bold text-sky-700 hover:underline">${escapeHtml(f.archivoFicha)} <i data-lucide="external-link" class="w-3 h-3 inline"></i></a>` : `<span class="font-bold text-zinc-950">${escapeHtml(f.archivoFicha)}</span>`}</div>
-            ${f.archivoInsumos ? `<div class="col-span-2"><span class="text-zinc-500 block">Archivo Salida de Insumos:</span>${esEnlaceWeb(f.archivoInsumos) ? `<a href="${escapeHtml(f.archivoInsumos)}" target="_blank" rel="noopener" class="font-bold text-sky-700 hover:underline">${escapeHtml(f.archivoInsumos)} <i data-lucide="external-link" class="w-3 h-3 inline"></i></a>` : `<span class="font-bold text-zinc-950">${escapeHtml(f.archivoInsumos)}</span>`}</div>` : ""}
+            <div class="col-span-2"><span class="text-zinc-500 block">Archivo Ficha Técnica:</span>${esEnlaceWeb(f.archivoFicha) ? `<a href="${escapeHtml(f.archivoFicha)}" target="_blank" rel="noopener" class="font-bold text-sky-700 hover:underline">Abrir PDF <i data-lucide="external-link" class="w-3 h-3 inline"></i></a>` : `<span class="font-bold text-zinc-950">${escapeHtml(f.archivoFicha)}</span>`}</div>
+            ${f.archivoInsumos ? `<div class="col-span-2"><span class="text-zinc-500 block">Archivo Salida de Insumos:</span>${esEnlaceWeb(f.archivoInsumos) ? `<a href="${escapeHtml(f.archivoInsumos)}" target="_blank" rel="noopener" class="font-bold text-sky-700 hover:underline">Abrir PDF <i data-lucide="external-link" class="w-3 h-3 inline"></i></a>` : `<span class="font-bold text-zinc-950">${escapeHtml(f.archivoInsumos)}</span>`}</div>` : ""}
         </div>
 
         ${obtenerAvancePorTalla(f).length ? `

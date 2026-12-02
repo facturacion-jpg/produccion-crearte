@@ -154,7 +154,9 @@ CONFIG_DRIVE_PDF_ID           = ID de la carpeta de Drive donde se guardan los P
 
 Después de pegar el código actualizado y el `appsscript.json`, autoriza el nuevo scope ejecutando `probarTokenFirebase()` desde el editor. Luego crea una nueva versión del Web App y ejecuta `inicializarAuth()` una vez. Eso crea la pestaña `FirmasPublicas` en la misma hoja de usuarios.
 
-Los PDF de ficha técnica y salida de insumos se suben a Google Drive con `subirPDFADrive()` cuando se envía la orden desde el portal. La acción del Web App es `accion=subirPDF` y reutiliza el transporte POST + sondeo del login (el enlace de Drive se guarda en `archivoFicha`/`archivoInsumos`). Cada archivo queda con permiso "cualquiera con el enlace puede ver"; si la organización bloquea ese tipo de compartir, la subida falla y la orden continúa solo con el nombre del archivo.
+Los PDF de ficha técnica y salida de insumos se suben a Google Drive con `subirPDFADrive()` cuando se envía la orden desde el portal. La acción del Web App es `accion=subirPDF` y reutiliza el transporte POST + sondeo del login (el enlace de Drive se guarda en `archivoFicha`/`archivoInsumos`). Cada archivo queda con permiso "cualquiera con el enlace puede ver"; si la organización bloquea ese tipo de compartir, el archivo se guarda igual, se devuelve el enlace y la respuesta indica `publico: false`. El enlace queda visible en la app como **Ver PDF** / **Abrir PDF**.
+
+El correo mantiene el comportamiento anterior: **adjunta los PDF** desde `adjuntosPdf`. Además, el cuerpo del correo incluye los enlaces de Drive y el payload envía `enlacesDrive` con las URLs reales.
 
 El formulario de ficha de salida admite **dos archivos**: Ficha Técnica y Salida de Insumos. Ambos se envían en `adjuntosPdf` (arreglo). `adjuntoPdf` se mantiene solo para compatibilidad con versiones anteriores.
 
@@ -305,7 +307,9 @@ Columnas de la hoja: `usuario | nombre | correo | rol | planta_id | activo | sal
 - [ ] Confirmar que el correo incluye el enlace, el botón **Firmar recibido** y la línea **PORTAL DE PRODUCCIÓN** con la URL pública.
 - [ ] Abrir el enlace desde el celular, marcar **Recibido** y **Estado** en cada ítem, dibujar la firma y confirmar. La remisión debe mostrar la firma, el estado **Firmada** y los valores confirmados por la planta sin recargar la plataforma.
 - [ ] Confirmar que la remisión muestra la firma automática del despachador y la nota de dos días hábiles.
-- [ ] Confirmar que el correo llega con ambos PDF (la app no podrá confirmarlo por CORS).
+- [ ] Confirmar que el correo llega con ambos PDF adjuntos (la app no podrá confirmarlo por CORS).
+- [ ] Publicar una **nueva versión** del Web App y confirmar que `accion=subirPDF` ya responde (deja de devolver “Acción no reconocida”).
+- [ ] Verificar que ambos PDF quedaron en la carpeta de Drive con nombre `FICHA_...` / `INSUMOS_...` y que la app muestra **Ver PDF** / **Abrir PDF**.
 - [ ] Probar desde el celular con otro dispositivo: los datos deben sincronizar si Firebase está bien configurado.
 - [ ] Desde *Planta Externa*, reportar avance en dos tallas escritas libremente y confirmar que el total y el porcentaje siguen calculándose sobre el total de unidades de la orden.
 - [ ] Hacer clic en la barra de avance en *Gestión Central* y en *Planta Externa*: debe abrirse el desglose por talla con total, meta y porcentaje.
@@ -326,6 +330,89 @@ Columnas de la hoja: `usuario | nombre | correo | rol | planta_id | activo | sal
 - [ ] Confirmar que un usuario `LECTURA` no ve formularios ni botones de edición/despacho.
 - [ ] Confirmar que `firmar.html?tipo=...&id=...&token=...` abre sin sesión.
 - [ ] Verificar que las reglas de Firebase no estén abiertas.
+
+## Pendientes: guardar los PDF en Google Drive
+
+> Estado: **implementado en el código; falta publicar la nueva versión del Web App**. El correo sigue enviando los PDF adjuntos como antes y, además, cada PDF se guarda automáticamente en Google Drive. El enlace de Drive queda en la ficha y se puede abrir desde la aplicación.
+
+### Lo que ya existe (verificado en el código)
+
+| Pieza | Dónde | Estado |
+| --- | --- | --- |
+| Acción `subirPDF` en el Web App | `google-apps-script/AuthWebApp.gs` | Funciona, exige `tokenSesion`. |
+| Función `subirPDFADrive()` del servidor | `google-apps-script/AuthWebApp.gs` | Crea el archivo, comparte con enlace y devuelve URL. |
+| Scope de Drive | `google-apps-script/appsscript.json` | Incluido (`auth/drive`). |
+| Carpeta destino | Propiedad `CONFIG_DRIVE_PDF_ID` | Vacío = raíz de Drive. |
+| Cliente de subida | `js/app.js` → `subirPDFADrive()` | POST opaco + sondeo por nonce. |
+| Punto de subida | `handlePreviewFichaSalida()` | Sube Ficha Técnica y Salida de Insumos al previsualizar. |
+| Enlaces guardados en la ficha | `newFicha.archivoFicha` / `archivoInsumos` | Sí, con la URL de Drive. |
+| Enlaces visibles en la app | Listado, remisión y detalle | Se muestran como **Ver PDF** / **Abrir PDF**. |
+
+### Diagnóstico del Web App publicado (02/12/2026)
+
+Se probó la URL `APP_SYSTEM.apiAuthUrl` directamente:
+
+- `accion=resultado` responde JSONP correctamente: el sondeo del login sí funciona.
+- `accion=subirPDF` responde **“Acción no reconocida.”**: la versión publicada **todavía no tiene el código nuevo de Drive**.
+- `accion=login` por GET/JSONP devuelve HTML en vez de JavaScript: la versión publicada tampoco tiene la ruta directa nueva.
+
+Conclusión: **hay que pegar el `AuthWebApp.gs` actual y publicar una versión nueva del Web App**. Hasta entonces, la app enviará el PDF por correo, pero no podrá guardarlo en Drive.
+
+### Fase 0 — Desbloqueo obligatorio
+
+- [ ] **Login funcionando.** `authSubirPdf()` llama a `verificarToken(datos.tokenSesion)`; sin sesión válida responde `"Sesión vencida o inválida."`. Mientras el inicio de sesión siga fallando, la subida a Drive nunca va a funcionar.
+- [ ] Confirmar que `Auth.sesion()` devuelve un token en el navegador antes de enviar la ficha.
+- [x] El cliente ahora detecta de inmediato cuando el Web App devuelve HTML y pasa al transporte anterior (POST + sondeo), sin esperar el timeout completo.
+
+### Fase 1 — Configuración en Google
+
+- [ ] Crear la carpeta de Drive donde quedarán los PDF (por ejemplo, `Producción Crearte / PDFs`).
+- [ ] Verificar que la cuenta dueña del script tenga permiso de edición en esa carpeta.
+- [ ] Guardar el ID de la carpeta en la propiedad `CONFIG_DRIVE_PDF_ID`. Si queda vacía, se usa la raíz del Drive del dueño.
+- [ ] Pegar el `AuthWebApp.gs` y el `appsscript.json` actualizados en el proyecto de Apps Script.
+- [ ] Ejecutar `inicializarAuth()` una vez y autorizar el scope de Drive.
+- [ ] **Publicar una nueva versión** del Web App (Implementar → Administrar implementaciones → Editar → Nueva versión). Si no se publica versión nueva, `/exec` sigue ejecutando el código anterior y seguirá diciendo “Acción no reconocida”.
+
+### Fase 2 — Correcciones en el cliente (`js/app.js`) — hechas
+
+- [x] **Usar los enlaces reales de Drive.** `enlaceDrive` y `enlacesDrive` ahora llevan la URL que devuelve Drive; `archivoFicha` y `archivoInsumos` también la guardan.
+- [x] **Nombre único y descriptivo.** Se usa `FICHA_{referencia}_{AAAA-MM-DD}.pdf` e `INSUMOS_{referencia}_{AAAA-MM-DD}.pdf`.
+- [x] **No bloquear la interfaz.** Los dos PDF se suben en paralelo.
+- [x] **Avisar si Drive falla.** Se muestra un aviso en pantalla; el correo con el adjunto se envía igual.
+- [x] **Tipo de enlace.** El servidor devuelve `getUrl()`, que abre el PDF en modo visualización.
+- [x] **Mostrar el enlace en la app.** El listado, la remisión y el detalle muestran **Ver PDF** / **Abrir PDF**.
+- [ ] **Evitar archivos huérfanos.** La subida ocurre al previsualizar, antes de confirmar el correo; si el usuario cancela, el PDF ya quedó en Drive. Pendiente: subir al confirmar o borrar el archivo si se cancela.
+- [ ] **Unificar el límite de tamaño.** El cliente avisa a los 8 MB (pensado para el correo) y el servidor acepta hasta 25 MB para Drive. Son límites distintos por diseño; falta documentar el criterio final.
+
+### Fase 3 — Enlace público confiable — hecha
+
+- [x] Si el Workspace bloquea compartir por enlace, el archivo **igual se guarda** y se devuelve su enlace; la respuesta incluye `publico: false`.
+- [x] La orden no se rompe si Drive falla: se conserva el nombre del archivo y se avisa en pantalla.
+- [ ] Guardar también el `driveFileId` en la ficha, no solo la URL, para poder reconstruir o corregir permisos después.
+
+### Fase 4 — Correo (`apiCorreoPdfUrl`)
+
+- [x] **Decisión:** el correo sigue enviando los PDF **adjuntos** (`adjuntosPdf`) como hasta ahora.
+- [x] El cuerpo del correo incluye además los enlaces de Drive de Ficha Técnica y Salida de Insumos.
+- [x] El payload envía `enlacesDrive` con las URLs reales de Drive.
+- [ ] **Versionar el backend de correo.** El código del Web App de correo no está en el repositorio; solo existe el ejemplo de la sección 4. Copiarlo a `google-apps-script/` para poder mantenerlo.
+- [ ] Verificar que el `htmlBody` con el botón **Firmar recibido** sigue funcionando con el contrato actualizado.
+
+### Fase 5 — Pruebas de aceptación
+
+- [ ] Enviar una ficha con un PDF y verificar carpeta, nombre y permisos del archivo.
+- [ ] Enviar con dos PDF y verificar que ambas URL queden en la ficha y en el correo.
+- [ ] Cancelar el modal de correo y confirmar que no queda archivo huérfano (o que se elimina).
+- [ ] Probar con `CONFIG_DRIVE_PDF_ID` inválido y confirmar un mensaje entendible.
+- [ ] Probar sin sesión: debe rechazar con un mensaje claro, no fallar en silencio.
+- [ ] Confirmar que `archivoFicha` y `archivoInsumos` siguen visibles en la remisión y en el CSV.
+- [ ] Repetir todo desde el celular.
+
+### Decisiones
+
+1. **Resuelto:** los PDF se envían adjuntos por correo y también se guardan en Drive para verlos desde la aplicación.
+2. Pendiente: ¿una sola carpeta fija en Drive o una carpeta por año/mes? Hoy se usa `CONFIG_DRIVE_PDF_ID` o, si está vacío, la raíz.
+3. Pendiente: ¿enlaces públicos (`anyone with link`) o restringidos al Workspace? Hoy se intenta público y, si el Workspace lo bloquea, el archivo se guarda igual.
 
 ## Material de capacitación
 

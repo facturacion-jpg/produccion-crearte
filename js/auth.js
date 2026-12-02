@@ -302,6 +302,12 @@
                 script.onerror = function () {
                     finalizar({ __fallo: true });
                 };
+                // Si la URL devuelve HTML (implementación antigua), el script
+                // termina de cargar sin llamar al callback. Se resuelve de una
+                // vez para no esperar el timeout completo.
+                script.onload = function () {
+                    finalizar({ __fallo: true });
+                };
                 document.head.appendChild(script);
             } catch (err) {
                 finalizar({ __fallo: true });
