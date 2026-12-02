@@ -441,6 +441,12 @@ Mientras la API siga deshabilitada, el correo con los PDF adjuntos se envía igu
 2. **Resuelto:** una sola carpeta fija en Drive (`PDFs Produccion Crearte`), configurada en `CONFIG_DRIVE_PDF_ID`.
 3. Pendiente: ¿enlaces públicos (`anyone with link`) o restringidos al Workspace? Hoy se intenta público y, si el Workspace lo bloquea, el archivo se guarda igual.
 
+## Gestión de plantas externas
+
+En **Configuración → Plantas Externas Registradas** puedes agregar, **editar** (lápiz) y **eliminar** (papelera) plantas. Al eliminar, si hay fichas o solicitudes asociadas se muestra una advertencia; los registros existentes conservan la información guardada anteriormente.
+
+**Limpieza realizada (02/12/2026):** se eliminaron de la carpeta de Drive `PDFs Produccion Crearte` los archivos de prueba generados durante la configuración inicial.
+
 ## Material de capacitación
 
 Entregable listo para compartir con el equipo:
