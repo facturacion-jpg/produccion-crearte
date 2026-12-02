@@ -333,7 +333,7 @@ Columnas de la hoja: `usuario | nombre | correo | rol | planta_id | activo | sal
 
 ## Pendientes: guardar los PDF en Google Drive
 
-> Estado: **implementado en el código; falta publicar la nueva versión del Web App**. El correo sigue enviando los PDF adjuntos como antes y, además, cada PDF se guarda automáticamente en Google Drive. El enlace de Drive queda en la ficha y se puede abrir desde la aplicación.
+> Estado: **publicado en Apps Script (versión 4) y subido a GitHub Pages**. El correo sigue enviando los PDF adjuntos como antes y, además, cada PDF se guarda automáticamente en Google Drive. El enlace de Drive queda en la ficha y se puede abrir desde la aplicación. **Bloqueo actual:** el proyecto de Google Cloud no tiene habilitada la API de Drive, así que la subida todavía falla hasta que se habilite en la consola de Google Cloud.
 
 ### Lo que ya existe (verificado en el código)
 
@@ -342,36 +342,61 @@ Columnas de la hoja: `usuario | nombre | correo | rol | planta_id | activo | sal
 | Acción `subirPDF` en el Web App | `google-apps-script/AuthWebApp.gs` | Funciona, exige `tokenSesion`. |
 | Función `subirPDFADrive()` del servidor | `google-apps-script/AuthWebApp.gs` | Crea el archivo, comparte con enlace y devuelve URL. |
 | Scope de Drive | `google-apps-script/appsscript.json` | Incluido (`auth/drive`). |
-| Carpeta destino | Propiedad `CONFIG_DRIVE_PDF_ID` | Vacío = raíz de Drive. |
-| Cliente de subida | `js/app.js` → `subirPDFADrive()` | POST opaco + sondeo por nonce. |
+| Carpeta destino | Propiedad `CONFIG_DRIVE_PDF_ID` | Configurada: `1D_XJo60XfSnRx6oa2hJSs1VUyKkDRVmF` (`PDFs Produccion Crearte`). |
+| Cliente de subida | `js/app.js` → `subirPDFADrive()` | JSONP directo; si la implementación es antigua, POST opaco + sondeo por nonce. |
 | Punto de subida | `handlePreviewFichaSalida()` | Sube Ficha Técnica y Salida de Insumos al previsualizar. |
 | Enlaces guardados en la ficha | `newFicha.archivoFicha` / `archivoInsumos` | Sí, con la URL de Drive. |
 | Enlaces visibles en la app | Listado, remisión y detalle | Se muestran como **Ver PDF** / **Abrir PDF**. |
 
-### Diagnóstico del Web App publicado (02/12/2026)
+### Actualización aplicada (02/12/2026)
 
-Se probó la URL `APP_SYSTEM.apiAuthUrl` directamente:
+Se actualizó el proyecto real `Auth Produccion Crearte`:
 
-- `accion=resultado` responde JSONP correctamente: el sondeo del login sí funciona.
-- `accion=subirPDF` responde **“Acción no reconocida.”**: la versión publicada **todavía no tiene el código nuevo de Drive**.
-- `accion=login` por GET/JSONP devuelve HTML en vez de JavaScript: la versión publicada tampoco tiene la ruta directa nueva.
+- Se reemplazó `Código.gs` con `google-apps-script/AuthWebApp.gs`.
+- Se actualizó `appsscript.json` con `webapp.executeAs = USER_DEPLOYING`, `access = ANYONE_ANONYMOUS` y scope `auth/drive`.
+- Se publicó la **versión 4** de la implementación, conservando la misma URL `/exec`.
+- Se creó la carpeta de Drive **`PDFs Produccion Crearte`** y se guardó su ID en `CONFIG_DRIVE_PDF_ID`.
 
-Conclusión: **hay que pegar el `AuthWebApp.gs` actual y publicar una versión nueva del Web App**. Hasta entonces, la app enviará el PDF por correo, pero no podrá guardarlo en Drive.
+Pruebas contra la URL publicada:
 
-### Fase 0 — Desbloqueo obligatorio
+- `accion=subirPDF` ya **no** responde “Acción no reconocida”; responde `"Sesión vencida o inválida."`, lo que confirma que el código nuevo está publicado.
+- `accion=login` por GET/JSONP ya devuelve JavaScript (`window.cb...({...})`) y responde `"Usuario no encontrado."` con credenciales falsas.
+- `accion=resultado` sigue respondiendo JSONP correctamente.
 
-- [ ] **Login funcionando.** `authSubirPdf()` llama a `verificarToken(datos.tokenSesion)`; sin sesión válida responde `"Sesión vencida o inválida."`. Mientras el inicio de sesión siga fallando, la subida a Drive nunca va a funcionar.
-- [ ] Confirmar que `Auth.sesion()` devuelve un token en el navegador antes de enviar la ficha.
-- [x] El cliente ahora detecta de inmediato cuando el Web App devuelve HTML y pasa al transporte anterior (POST + sondeo), sin esperar el timeout completo.
+### Bloqueo actual: API de Drive deshabilitada
+
+Al ejecutar una prueba real de `subirPDFADrive()` desde el editor, Google respondió:
+
+```text
+Error subiendo PDF a Drive: Exception: Permiso denegado al habilitar APIs:
+drive para el proyecto 880815435574 de GCP.
+```
+
+El código es correcto, pero el proyecto de Google Cloud asociado a Apps Script (`880815435574`) no tiene habilitada la **Google Drive API** y la cuenta no pudo habilitarla automáticamente (la consola pidió verificar la contraseña). Hay que habilitarla una sola vez:
+
+1. Entrar con la cuenta dueña a:
+   `https://console.cloud.google.com/apis/library/drive.googleapis.com?project=880815435574`
+2. Pulsar **Habilitar**.
+3. Si la cuenta no tiene permiso, pedir a un administrador de `crearte-sas.com` que habilite la API en ese proyecto.
+4. Volver a probar la subida desde la app.
+
+Mientras la API siga deshabilitada, el correo con los PDF adjuntos se envía igual, pero la ficha no recibe el enlace de Drive y la app muestra el aviso de que no se pudo guardar.
+
+### Fase 0 — Login
+
+- [x] La versión publicada ya tiene la ruta directa `accion=login` por JSONP.
+- [x] Prueba con credenciales falsas: responde `"Usuario no encontrado."` (la ruta funciona).
+- [ ] Validar con un usuario y clave reales desde la app y confirmar que `Auth.sesion()` guarda el token.
+- [x] El cliente detecta de inmediato cuando el Web App devuelve HTML y pasa al transporte anterior (POST + sondeo), sin esperar el timeout completo.
 
 ### Fase 1 — Configuración en Google
 
-- [ ] Crear la carpeta de Drive donde quedarán los PDF (por ejemplo, `Producción Crearte / PDFs`).
-- [ ] Verificar que la cuenta dueña del script tenga permiso de edición en esa carpeta.
-- [ ] Guardar el ID de la carpeta en la propiedad `CONFIG_DRIVE_PDF_ID`. Si queda vacía, se usa la raíz del Drive del dueño.
-- [ ] Pegar el `AuthWebApp.gs` y el `appsscript.json` actualizados en el proyecto de Apps Script.
-- [ ] Ejecutar `inicializarAuth()` una vez y autorizar el scope de Drive.
-- [ ] **Publicar una nueva versión** del Web App (Implementar → Administrar implementaciones → Editar → Nueva versión). Si no se publica versión nueva, `/exec` sigue ejecutando el código anterior y seguirá diciendo “Acción no reconocida”.
+- [x] Crear la carpeta de Drive `PDFs Produccion Crearte`.
+- [x] Verificar que la cuenta dueña del script tenga permiso de edición en esa carpeta.
+- [x] Guardar el ID de la carpeta en `CONFIG_DRIVE_PDF_ID`: `1D_XJo60XfSnRx6oa2hJSs1VUyKkDRVmF`.
+- [x] Pegar `AuthWebApp.gs` y `appsscript.json` en el proyecto de Apps Script.
+- [x] **Publicar la versión 4** del Web App conservando la URL `/exec`.
+- [ ] **Habilitar la Google Drive API** en el proyecto `880815435574` (ver bloqueo arriba).
 
 ### Fase 2 — Correcciones en el cliente (`js/app.js`) — hechas
 
@@ -400,6 +425,8 @@ Conclusión: **hay que pegar el `AuthWebApp.gs` actual y publicar una versión n
 
 ### Fase 5 — Pruebas de aceptación
 
+- [ ] **Habilitar la Drive API** y repetir la prueba `probarDrivePdf()` desde el editor; debe devolver un objeto con `url`.
+- [ ] Iniciar sesión con un usuario real (después de habilitar la API) y confirmar que entra sin quedarse en “Verificando…”.
 - [ ] Enviar una ficha con un PDF y verificar carpeta, nombre y permisos del archivo.
 - [ ] Enviar con dos PDF y verificar que ambas URL queden en la ficha y en el correo.
 - [ ] Cancelar el modal de correo y confirmar que no queda archivo huérfano (o que se elimina).
@@ -411,7 +438,7 @@ Conclusión: **hay que pegar el `AuthWebApp.gs` actual y publicar una versión n
 ### Decisiones
 
 1. **Resuelto:** los PDF se envían adjuntos por correo y también se guardan en Drive para verlos desde la aplicación.
-2. Pendiente: ¿una sola carpeta fija en Drive o una carpeta por año/mes? Hoy se usa `CONFIG_DRIVE_PDF_ID` o, si está vacío, la raíz.
+2. **Resuelto:** una sola carpeta fija en Drive (`PDFs Produccion Crearte`), configurada en `CONFIG_DRIVE_PDF_ID`.
 3. Pendiente: ¿enlaces públicos (`anyone with link`) o restringidos al Workspace? Hoy se intenta público y, si el Workspace lo bloquea, el archivo se guarda igual.
 
 ## Material de capacitación
