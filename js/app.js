@@ -412,31 +412,64 @@ function onActivePlantaChange() {
 
 function renderConfigPlantasList() {
     const container = document.getElementById("config-plantas-list");
+    if (!appPlantas.length) {
+        container.innerHTML = '<div class="text-xs text-zinc-500 italic p-2">No hay plantas registradas. Agrega una desde el formulario.</div>';
+        return;
+    }
     container.innerHTML = appPlantas.map(p => `
         <div class="p-3 rounded-xl bg-zinc-50 border border-zinc-200 text-xs flex items-start justify-between gap-2">
-            <div>
-                <div class="font-extrabold text-zinc-950">${p.nombre}</div>
-                <div class="text-zinc-500">${p.ciudad} • ${p.contacto}</div>
-                ${p.celular ? `<div class="text-zinc-500">Celular: ${p.celular}</div>` : ""}
-                <div class="font-mono text-[11px] text-zinc-800 font-semibold mt-0.5">${p.email}</div>
+            <div class="min-w-0 flex-1">
+                <div class="font-extrabold text-zinc-950">${escapeHtml(p.nombre)}</div>
+                <div class="text-zinc-500">${escapeHtml(p.ciudad)} • ${escapeHtml(p.contacto)}</div>
+                ${p.celular ? `<div class="text-zinc-500">Celular: ${escapeHtml(p.celular)}</div>` : ""}
+                <div class="font-mono text-[11px] text-zinc-800 font-semibold mt-0.5">${escapeHtml(p.email)}</div>
             </div>
-            <span class="px-2 py-0.5 rounded bg-zinc-900 text-yellow-400 font-mono font-bold text-[10px]">${p.id}</span>
+            <div class="flex items-center gap-1 flex-shrink-0">
+                <span class="px-2 py-0.5 rounded bg-zinc-900 text-yellow-400 font-mono font-bold text-[10px]">${escapeHtml(p.id)}</span>
+                <button type="button" onclick="editPlanta('${escapeHtml(p.id)}')" title="Editar planta" class="p-1.5 rounded-lg text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200">
+                    <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+                </button>
+                <button type="button" onclick="deletePlanta('${escapeHtml(p.id)}')" title="Eliminar planta" class="p-1.5 rounded-lg text-rose-600 hover:text-rose-800 hover:bg-rose-50">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                </button>
+            </div>
         </div>
     `).join("");
+    if (typeof lucide !== "undefined") lucide.createIcons();
 }
+
+let editingPlantaId = null;
 
 function addNewPlanta(e) {
     e.preventDefault();
     if (!requierePermiso("configurar")) return;
+    const nombre = document.getElementById("new-plt-nombre").value.trim();
+    const ciudad = document.getElementById("new-plt-ciudad").value.trim();
+    const contacto = document.getElementById("new-plt-contacto").value.trim();
+    const email = document.getElementById("new-plt-email").value.trim();
+    const celular = document.getElementById("new-plt-celular").value.trim();
+    if (editingPlantaId) {
+        const idx = appPlantas.findIndex(p => p.id === editingPlantaId);
+        if (idx >= 0) {
+            appPlantas[idx] = { ...appPlantas[idx], nombre, ciudad, contacto, email, celular };
+        }
+        editingPlantaId = null;
+        saveAllState([DataStore.KEYS.PLANTAS]);
+        populatePlantasSelectors();
+        renderConfigPlantasList();
+        resetPlantaForm();
+        showToast("Planta actualizada");
+        return;
+    }
     const nextNumero = appPlantas.reduce((max, p) =>
         Math.max(max, parseInt(String(p.id || "").replace(/\D/g, ""), 10) || 0), 0) + 1;
     const newPlanta = {
         id: `PLT-${String(nextNumero).padStart(2, "0")}`,
-        nombre: document.getElementById("new-plt-nombre").value.trim(),
-        ciudad: document.getElementById("new-plt-ciudad").value.trim(),
-        contacto: document.getElementById("new-plt-contacto").value.trim(),
-        email: document.getElementById("new-plt-email").value.trim(),
-        celular: document.getElementById("new-plt-celular").value.trim()
+        nombre,
+        ciudad,
+        contacto,
+        email,
+        celular
     };
     appPlantas.push(newPlanta);
     activePlantaId = newPlanta.id;
@@ -445,6 +478,57 @@ function addNewPlanta(e) {
     renderConfigPlantasList();
     e.target.reset();
     showToast(`Planta "${newPlanta.nombre}" registrada`);
+}
+
+function resetPlantaForm() {
+    const form = document.getElementById("form-add-planta");
+    if (form) form.reset();
+    editingPlantaId = null;
+    const btn = document.getElementById("btn-save-planta");
+    if (btn) btn.innerHTML = '+ Registrar Planta Externa';
+    const cancelBtn = document.getElementById("btn-cancel-edit-planta");
+    if (cancelBtn) cancelBtn.classList.add("hidden");
+    const titulo = document.getElementById("titulo-form-planta");
+    if (titulo) titulo.textContent = "Agregar Planta Externa";
+}
+
+function editPlanta(id) {
+    if (!requierePermiso("configurar")) return;
+    const p = appPlantas.find(x => x.id === id);
+    if (!p) return;
+    editingPlantaId = id;
+    document.getElementById("new-plt-nombre").value = p.nombre || "";
+    document.getElementById("new-plt-ciudad").value = p.ciudad || "";
+    document.getElementById("new-plt-contacto").value = p.contacto || "";
+    document.getElementById("new-plt-email").value = p.email || "";
+    document.getElementById("new-plt-celular").value = p.celular || "";
+    const btn = document.getElementById("btn-save-planta");
+    if (btn) btn.innerHTML = '<i data-lucide="save" class="w-3.5 h-3.5 inline"></i> Guardar cambios';
+    const cancelBtn = document.getElementById("btn-cancel-edit-planta");
+    if (cancelBtn) cancelBtn.classList.remove("hidden");
+    const titulo = document.getElementById("titulo-form-planta");
+    if (titulo) titulo.textContent = `Editar planta: ${p.nombre || p.id}`;
+    if (typeof lucide !== "undefined") lucide.createIcons();
+    document.getElementById("new-plt-nombre")?.focus();
+}
+
+function deletePlanta(id) {
+    if (!requierePermiso("configurar")) return;
+    const p = appPlantas.find(x => x.id === id);
+    if (!p) return;
+    const fichasAsociadas = appFichas.filter(f => f.plantaId === id).length;
+    const solicitudesAsociadas = appSolicitudes.filter(s => s.plantaId === id).length;
+    let mensaje = `¿Eliminar la planta "${p.nombre}"?`;
+    if (fichasAsociadas > 0 || solicitudesAsociadas > 0) {
+        mensaje += ` Tiene ${fichasAsociadas} ficha(s) y ${solicitudesAsociadas} solicitud(es) asociadas. Se eliminará de la lista, pero los registros existentes seguirán mostrando ese nombre.`;
+    }
+    if (!confirm(mensaje)) return;
+    appPlantas = appPlantas.filter(x => x.id !== id);
+    if (activePlantaId === id) activePlantaId = appPlantas[0]?.id || "";
+    saveAllState([DataStore.KEYS.PLANTAS]);
+    populatePlantasSelectors();
+    renderConfigPlantasList();
+    showToast(`Planta "${p.nombre}" eliminada`);
 }
 
 // =====================================================================
