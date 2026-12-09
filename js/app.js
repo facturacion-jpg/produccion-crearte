@@ -16,6 +16,8 @@ let appFirmasDespachos = DataStore.load(DataStore.KEYS.FIRMAS_DESPACHOS, {});
 
 let currentRole = "central";
 const TODAS_LAS_PLANTAS = "__ALL__";
+let modoMantenimiento = false;
+const MODO_MANTENIMIENTO_KEY = "crearte_mantenimiento";
 let activePlantaId = appPlantas[0]?.id || "";
 let activeBodegaArea = "ALL";
 let pendingCommitCallback = null;
@@ -230,6 +232,12 @@ function aplicarPermisosAuth() {
         crearUsuarioBtn.classList.toggle("hidden", !s || s.rol !== "ADMIN");
     }
 
+    // Botón de modo mantenimiento (visible para todos, pero solo admin puede usarlo)
+    const btnMantenimiento = document.getElementById("btn-mantenimiento");
+    if (btnMantenimiento) {
+        btnMantenimiento.classList.toggle("hidden", false); // Siempre visible
+    }
+
     const vistas = activo ? Auth.vistasPermitidas() : ["central", "planta"];
     if (vistas.indexOf(currentRole) < 0) currentRole = vistas[0] || "central";
 
@@ -290,6 +298,118 @@ function aplicarPermisosAuth() {
         switchSubTab("cen", puedeHacer("fichas") ? "enviar" : "despachos");
     }
 }
+
+// =====================================================================
+// MANTENIMIENTO DE APLICACIÓN
+// =====================================================================
+function toggleModoMantenimiento() {
+    if (!conAuth()) return;
+    const s = Auth.sesion();
+    const esAdmin = !!(s && s.rol === "ADMIN");
+    
+    if (!esAdmin) {
+        showToast("Solo los administradores pueden activar el modo mantenimiento.");
+        return;
+    }
+    
+    modoMantenimiento = !modoMantenimiento;
+    // Guardar preferencia en localStorage para persistir entre recargas
+    if (modoMantenimiento) {
+        localStorage.setItem(MODO_MANTENIMIENTO_KEY, "true");
+    } else {
+        localStorage.removeItem(MODO_MANTENIMIENTO_KEY);
+    }
+    aplicarVistaMantenimiento();
+    showToast(modoMantenimiento ? "Modo mantenimiento activado" : "Modo mantenimiento desactivado");
+}
+
+function aplicarVistaMantenimiento() {
+    const body = document.body;
+    const header = document.querySelector("header");
+    const main = document.querySelector("main");
+    
+    if (modoMantenimiento) {
+        // Remover cualquier banner anterior
+        const bannerAnterior = document.getElementById("mantenimiento-banner");
+        if (bannerAnterior) bannerAnterior.remove();
+        
+        // Crear banner de mantenimiento
+        const banner = document.createElement("div");
+        banner.id = "mantenimiento-banner";
+        banner.style.cssText = `
+            background: linear-gradient(135deg, #dc2626, #b91c1c);
+            color: white;
+            padding: 1.5rem 2rem;
+            text-align: center;
+            font-size: 1.25rem;
+            font-weight: bold;
+            margin: -1rem -1rem 2rem -1rem;
+            border-radius: 0 0 1rem 1rem;
+            box-shadow: 0 4px 12px rgba(220, 38, 38, 0.3);
+            z-index: 1000;
+        `;
+        banner.innerHTML = `
+            <div>
+                <i data-lucide="alert-circle" class="w-6 h-6 mx-auto d-block mb-2"></i>
+                <p>Sistema en mantenimiento</p>
+                <p class="mt-1 text-zinc-300">La aplicación está en modo mantenimiento. Por favor, inténtelo de nuevo más tarde.</p>
+            </div>
+        `;
+        // Insertar después del header, antes del main
+        if (header && main) {
+            header.parentNode.insertBefore(banner, main);
+        }
+        
+        // Ocultar contenido principal - usar estilo inline
+        if (main) main.style.display = "none";
+        if (header) header.style.display = "none";
+        
+        // Mostrar botón de salir del mantenimiento
+        const btnSalir = document.getElementById("btn-salir-mantenimiento");
+        if (!btnSalir) {
+            const btn = document.createElement("button");
+            btn.id = "btn-salir-mantenimiento";
+            btn.type = "button";
+            btn.style.cssText = `
+                margin: 1rem auto;
+                display: block;
+                padding: 0.5rem 1rem;
+                background: #f97316;
+                color: white;
+                border: none;
+                border-radius: 0.5rem;
+                font-weight: bold;
+                cursor: pointer;
+            `;
+            btn.onclick = toggleModoMantenimiento;
+            btn.innerHTML = '<i data-lucide="refresh-cw" class="w-4 h-4"></i> Salir del modo mantenimiento';
+            document.body.appendChild(btn);
+            if (window.lucide && typeof window.lucide.createIcons === "function") {
+                window.lucide.createIcons();
+            }
+        }
+    } else {
+        // Remover banner de mantenimiento
+        const banner = document.getElementById("mantenimiento-banner");
+        if (banner) banner.remove();
+        
+        // Remover botón de salir
+        const btnSalir = document.getElementById("btn-salir-mantenimiento");
+        if (btnSalir) btnSalir.remove();
+        
+        // Mostrar contenido principal
+        if (main) main.style.display = "";
+        if (header) header.style.display = "";
+    }
+}
+
+// Verificar si ya estaba en modo mantenimiento al cargar
+document.addEventListener("DOMContentLoaded", () => {
+    if (localStorage.getItem(MODO_MANTENIMIENTO_KEY) === "true") {
+        modoMantenimiento = true;
+        aplicarVistaMantenimiento();
+    }
+});
 
 // =====================================================================
 // CONMUTADOR DE VISTAS (GESTIÓN CENTRAL vs PLANTA EXTERNA)

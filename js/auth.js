@@ -15,9 +15,9 @@
             permisos: ["fichas", "avance", "solicitar", "despachar", "configurar", "exportar", "usuarios"]
         },
         FICHAS: {
-            etiqueta: "Fichas y salidas",
+            etiqueta: "Fichas y salidas (incluye despachar insumos)",
             vistas: ["central"],
-            permisos: ["fichas", "avance", "solicitar", "exportar"]
+            permisos: ["fichas", "avance", "solicitar", "despachar", "exportar"]
         },
         TELAS: {
             etiqueta: "Bodega de Telas",
@@ -120,6 +120,7 @@
         if (rol === "ADMIN") return true;
         if (rol === "TELAS") return area === "TELA";
         if (rol === "INSUMOS") return area === "INSUMO";
+        if (rol === "FICHAS") return area === "INSUMO";
         return false;
     }
 
