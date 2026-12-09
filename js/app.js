@@ -352,12 +352,12 @@ function actualizarBotonMantenimiento() {
     if (!btn) return;
     if (modoMantenimiento) {
         if (texto) texto.textContent = "Mantenimiento ACTIVO";
-        btn.classList.add("bg-red-600", "text-white", "border-red-600");
-        btn.classList.remove("bg-red-600/20", "text-red-300", "border-red-500/40");
+        btn.classList.add("bg-yellow-400", "text-zinc-950", "border-yellow-400", "font-extrabold");
+        btn.classList.remove("bg-yellow-400/15", "text-yellow-300", "border-yellow-400/40");
     } else {
         if (texto) texto.textContent = "Mantenimiento";
-        btn.classList.remove("bg-red-600", "text-white", "border-red-600");
-        btn.classList.add("bg-red-600/20", "text-red-300", "border-red-500/40");
+        btn.classList.remove("bg-yellow-400", "text-zinc-950", "border-yellow-400", "font-extrabold");
+        btn.classList.add("bg-yellow-400/15", "text-yellow-300", "border-yellow-400/40");
     }
 }
 
@@ -383,7 +383,7 @@ function aplicarVistaMantenimiento() {
     const mensaje = (mantenimientoEstado && mantenimientoEstado.mensaje) || MENSAJE_MANTENIMIENTO_DEFAULT;
     const autor = (mantenimientoEstado && mantenimientoEstado.actualizadoPor) || "";
 
-    // Overlay de pantalla completa con el mensaje
+    // Overlay de pantalla completa con la identidad amarillo/negro de Crearte
     const overlay = document.createElement("div");
     overlay.id = "mantenimiento-overlay";
     overlay.style.cssText = `
@@ -395,20 +395,27 @@ function aplicarVistaMantenimiento() {
         justify-content: center;
         padding: 1.5rem;
         background: #09090b;
-        background-image: radial-gradient(circle at 50% 0%, rgba(220,38,38,0.25), transparent 60%);
+        background-image:
+            radial-gradient(circle at 50% 0%, rgba(250,204,21,0.16), transparent 55%),
+            linear-gradient(180deg, #0a0a0b 0%, #18181b 100%);
         color: #fff;
         text-align: center;
+        font-family: inherit;
     `;
     overlay.innerHTML = `
-        <div style="max-width: 540px;">
-            <div style="width:72px;height:72px;margin:0 auto 1.5rem;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(220,38,38,0.15);border:2px solid rgba(220,38,38,0.5);">
-                <i data-lucide="wrench" style="width:38px;height:38px;color:#ef4444;"></i>
+        <div style="max-width: 560px; width:100%;">
+            <div style="display:inline-flex;align-items:center;gap:0.6rem;margin-bottom:2rem;">
+                <span style="font-size:1.15rem;font-weight:900;letter-spacing:-0.02em;color:#fafafa;text-transform:uppercase;">CRE<span style="color:#facc15;">ARTE</span></span>
             </div>
-            <p style="font-size:0.75rem;font-weight:800;letter-spacing:0.15em;text-transform:uppercase;color:#ef4444;margin-bottom:0.5rem;">Crearte By Confeccionarte SAS</p>
-            <h1 style="font-size:1.75rem;font-weight:900;margin:0 0 0.75rem;color:#fff;">Aplicación en mantenimiento</h1>
-            <p style="font-size:0.95rem;line-height:1.6;color:#a1a1aa;margin:0;">${escapeHtml(mensaje)}</p>
-            ${autor ? `<p style="font-size:0.7rem;color:#52525b;margin-top:1.25rem;">Actualizado por: ${escapeHtml(autor)}</p>` : ""}
-            <button type="button" id="btn-salir-mantenimiento" style="margin-top:2rem;display:inline-flex;align-items:center;gap:0.5rem;padding:0.6rem 1.2rem;background:#27272a;color:#fafafa;border:1px solid #3f3f46;border-radius:0.6rem;font-weight:700;font-size:0.8rem;cursor:pointer;">
+            <div style="width:84px;height:84px;margin:0 auto 1.5rem;border-radius:1.25rem;display:flex;align-items:center;justify-content:center;background:rgba(250,204,21,0.12);border:2px solid rgba(250,204,21,0.5);box-shadow:0 0 40px rgba(250,204,21,0.15);">
+                <i data-lucide="wrench" style="width:42px;height:42px;color:#facc15;"></i>
+            </div>
+            <p style="font-size:0.72rem;font-weight:800;letter-spacing:0.18em;text-transform:uppercase;color:#facc15;margin:0 0 0.6rem;">Crearte By Confeccionarte SAS</p>
+            <h1 style="font-size:1.9rem;font-weight:900;line-height:1.15;margin:0 0 0.9rem;color:#fff;">Aplicación en <span style="color:#facc15;">mantenimiento</span></h1>
+            <p style="font-size:0.98rem;line-height:1.65;color:#a1a1aa;margin:0 auto;max-width:460px;">${escapeHtml(mensaje)}</p>
+            <div style="height:3px;width:64px;background:#facc15;border-radius:999px;margin:1.75rem auto 0;"></div>
+            ${autor ? `<p style="font-size:0.7rem;color:#52525b;margin-top:1rem;">Actualizado por: ${escapeHtml(autor)}</p>` : ""}
+            <button type="button" id="btn-salir-mantenimiento" style="margin-top:2rem;display:inline-flex;align-items:center;gap:0.5rem;padding:0.65rem 1.3rem;background:#facc15;color:#09090b;border:1px solid #facc15;border-radius:0.65rem;font-weight:800;font-size:0.8rem;cursor:pointer;transition:transform .15s ease, background .15s ease;">
                 <i data-lucide="shield-off" style="width:16px;height:16px;"></i>
                 Desactivar mantenimiento (solo administrador)
             </button>
