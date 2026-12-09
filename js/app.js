@@ -20,6 +20,9 @@ const TODAS_LAS_PLANTAS = "__ALL__";
 // por Firebase, así todos los usuarios lo ven sin tocar las reglas de la base).
 let mantenimientoEstado = (appConfig && appConfig.mantenimiento) || { activo: false, mensaje: "" };
 let modoMantenimiento = !!mantenimientoEstado.activo;
+// Permite abrir el login desde la pantalla de mantenimiento (para que un
+// administrador pueda entrar a desactivarlo sin quedar bloqueado).
+let mantenimientoLoginAbierto = false;
 let activePlantaId = appPlantas[0]?.id || "";
 let activeBodegaArea = "ALL";
 let pendingCommitCallback = null;
@@ -44,11 +47,19 @@ window.addEventListener("DOMContentLoaded", async () => {
         renderBotonesPrincipales();
     }
     // Si hay login configurado, la sessión se valida antes de mostrar los datos.
+    let sesionActiva = null;
     if (window.Auth && typeof Auth.iniciar === "function") {
-        await Auth.iniciar();
+        sesionActiva = await Auth.iniciar();
     }
     inicializarApp();
     sincronizarFirmasPublicasExistentes();
+    // Aunque la persona todavía no haya iniciado sesión, se necesita leer el
+    // estado de mantenimiento compartido. La Realtime Database exige "auth != null",
+    // así que se usa la sesión anónima: así el mantenimiento también aparece en
+    // la pantalla de login. Al iniciar sesión, el token real reemplaza al anónimo.
+    if (!sesionActiva && typeof DataStore !== "undefined" && typeof DataStore.iniciarSesionAnonima === "function") {
+        DataStore.iniciarSesionAnonima().catch(() => {});
+    }
 });
 
 function inicializarApp() {
@@ -361,6 +372,22 @@ function actualizarBotonMantenimiento() {
     }
 }
 
+function abrirLoginMantenimiento() {
+    mantenimientoLoginAbierto = true;
+    const login = document.getElementById("login-overlay");
+    if (login) {
+        // Queda por encima del mantenimiento para que se pueda escribir.
+        login.style.zIndex = "70";
+        login.classList.remove("hidden");
+        login.classList.add("flex");
+    }
+    if (window.Auth && typeof Auth.mostrarLogin === "function") {
+        Auth.mostrarLogin();
+    }
+    const usuario = document.getElementById("login-usuario");
+    if (usuario) usuario.focus();
+}
+
 function aplicarVistaMantenimiento() {
     const header = document.querySelector("header");
     const main = document.querySelector("main");
@@ -371,17 +398,53 @@ function aplicarVistaMantenimiento() {
     if (anterior) anterior.remove();
 
     if (!modoMantenimiento) {
+        mantenimientoLoginAbierto = false;
         if (main) main.style.display = "";
         if (header) header.style.display = "";
+        // Si el mantenimiento se desactiva y no hay sesión, la pantalla de
+        // login vuelve a quedar disponible.
+        const login = document.getElementById("login-overlay");
+        const sesionActiva = window.Auth && typeof Auth.sesion === "function" ? Auth.sesion() : null;
+        const loginHabilitado = window.Auth && typeof Auth.habilitado === "function" ? Auth.habilitado() : false;
+        if (login && loginHabilitado && !sesionActiva) {
+            login.style.zIndex = "70";
+            login.classList.remove("hidden");
+            login.classList.add("flex");
+        }
         return;
     }
 
-    // Ocultar la aplicación
+    // Ocultar la aplicación y la pantalla de login para que el mantenimiento
+    // también lo vean quienes todavía no han iniciado sesión.
     if (main) main.style.display = "none";
     if (header) header.style.display = "none";
+    const loginVisible = document.getElementById("login-overlay");
+    if (loginVisible && !mantenimientoLoginAbierto) {
+        loginVisible.classList.add("hidden");
+        loginVisible.classList.remove("flex");
+    }
 
     const mensaje = (mantenimientoEstado && mantenimientoEstado.mensaje) || MENSAJE_MANTENIMIENTO_DEFAULT;
     const autor = (mantenimientoEstado && mantenimientoEstado.actualizadoPor) || "";
+    const haySesion = !!(window.Auth && typeof Auth.sesion === "function" && Auth.sesion());
+    const loginHabilitado = !!(window.Auth && typeof Auth.habilitado === "function" && Auth.habilitado());
+
+    // Botón contextual: con sesión, desactivar; sin sesión, poder entrar como
+    // administrador (si no, un administrador quedaría bloqueado si su sesión
+    // vence mientras el mantenimiento está activo).
+    const estiloBoton = "margin-top:2rem;display:inline-flex;align-items:center;gap:0.5rem;padding:0.65rem 1.3rem;border-radius:0.65rem;font-weight:800;font-size:0.8rem;cursor:pointer;";
+    let accionBoton = "";
+    if (haySesion) {
+        accionBoton = `<button type="button" id="btn-salir-mantenimiento" style="${estiloBoton}background:#facc15;color:#09090b;border:1px solid #facc15;">
+            <i data-lucide="shield-off" style="width:16px;height:16px;"></i>
+            Desactivar mantenimiento
+        </button>`;
+    } else if (loginHabilitado) {
+        accionBoton = `<button type="button" id="btn-login-mantenimiento" style="${estiloBoton}background:#27272a;color:#fafafa;border:1px solid #3f3f46;">
+            <i data-lucide="log-in" style="width:16px;height:16px;"></i>
+            Ingresar como administrador
+        </button>`;
+    }
 
     // Overlay de pantalla completa con la identidad amarillo/negro de Crearte
     const overlay = document.createElement("div");
@@ -389,7 +452,7 @@ function aplicarVistaMantenimiento() {
     overlay.style.cssText = `
         position: fixed;
         inset: 0;
-        z-index: 45;
+        z-index: 60;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -415,16 +478,15 @@ function aplicarVistaMantenimiento() {
             <p style="font-size:0.98rem;line-height:1.65;color:#a1a1aa;margin:0 auto;max-width:460px;">${escapeHtml(mensaje)}</p>
             <div style="height:3px;width:64px;background:#facc15;border-radius:999px;margin:1.75rem auto 0;"></div>
             ${autor ? `<p style="font-size:0.7rem;color:#52525b;margin-top:1rem;">Actualizado por: ${escapeHtml(autor)}</p>` : ""}
-            <button type="button" id="btn-salir-mantenimiento" style="margin-top:2rem;display:inline-flex;align-items:center;gap:0.5rem;padding:0.65rem 1.3rem;background:#facc15;color:#09090b;border:1px solid #facc15;border-radius:0.65rem;font-weight:800;font-size:0.8rem;cursor:pointer;transition:transform .15s ease, background .15s ease;">
-                <i data-lucide="shield-off" style="width:16px;height:16px;"></i>
-                Desactivar mantenimiento (solo administrador)
-            </button>
+            ${accionBoton}
         </div>
     `;
     document.body.appendChild(overlay);
 
     const btnSalir = document.getElementById("btn-salir-mantenimiento");
     if (btnSalir) btnSalir.onclick = toggleModoMantenimiento;
+    const btnLogin = document.getElementById("btn-login-mantenimiento");
+    if (btnLogin) btnLogin.onclick = abrirLoginMantenimiento;
 
     if (window.lucide && typeof window.lucide.createIcons === "function") {
         window.lucide.createIcons();
