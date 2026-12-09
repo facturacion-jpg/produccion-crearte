@@ -16,8 +16,10 @@ let appFirmasDespachos = DataStore.load(DataStore.KEYS.FIRMAS_DESPACHOS, {});
 
 let currentRole = "central";
 const TODAS_LAS_PLANTAS = "__ALL__";
-let modoMantenimiento = false;
-const MODO_MANTENIMIENTO_KEY = "crearte_mantenimiento";
+// Estado de mantenimiento compartido (vive dentro de la config que se sincroniza
+// por Firebase, así todos los usuarios lo ven sin tocar las reglas de la base).
+let mantenimientoEstado = (appConfig && appConfig.mantenimiento) || { activo: false, mensaje: "" };
+let modoMantenimiento = !!mantenimientoEstado.activo;
 let activePlantaId = appPlantas[0]?.id || "";
 let activeBodegaArea = "ALL";
 let pendingCommitCallback = null;
@@ -67,6 +69,7 @@ function inicializarApp() {
     aplicarFirmasDespachosASolicitudes();
     updatePendientesBadges();
     aplicarPermisosAuth();
+    refrescarEstadoMantenimiento();
     switchRole(currentRole);
     renderIcons();
 }
@@ -300,116 +303,136 @@ function aplicarPermisosAuth() {
 }
 
 // =====================================================================
-// MANTENIMIENTO DE APLICACIÓN
+// MANTENIMIENTO DE APLICACIÓN (estado compartido en Firebase)
 // =====================================================================
+const MENSAJE_MANTENIMIENTO_DEFAULT = "La aplicación se encuentra en mantenimiento. Estamos trabajando para mejorar el servicio. Por favor, inténtelo de nuevo más tarde.";
+
 function toggleModoMantenimiento() {
     if (!conAuth()) return;
     const s = Auth.sesion();
     const esAdmin = !!(s && s.rol === "ADMIN");
-    
+
     if (!esAdmin) {
         showToast("Solo los administradores pueden activar el modo mantenimiento.");
         return;
     }
-    
-    modoMantenimiento = !modoMantenimiento;
-    // Guardar preferencia en localStorage para persistir entre recargas
-    if (modoMantenimiento) {
-        localStorage.setItem(MODO_MANTENIMIENTO_KEY, "true");
-    } else {
-        localStorage.removeItem(MODO_MANTENIMIENTO_KEY);
+
+    const activar = !modoMantenimiento;
+    let mensaje = (mantenimientoEstado && mantenimientoEstado.mensaje) || MENSAJE_MANTENIMIENTO_DEFAULT;
+
+    if (activar) {
+        const escrito = window.prompt(
+            "Mensaje de mantenimiento que verán todos los usuarios.\nDéjalo en blanco para usar el mensaje estándar.",
+            MENSAJE_MANTENIMIENTO_DEFAULT
+        );
+        // Si el administrador cancela el prompt, no se activa.
+        if (escrito === null) return;
+        mensaje = escrito.trim() || MENSAJE_MANTENIMIENTO_DEFAULT;
     }
+
+    modoMantenimiento = activar;
+    mantenimientoEstado = {
+        activo: activar,
+        mensaje: mensaje,
+        actualizadoPor: s.nombre || s.usuario || "Administrador",
+        actualizadoEn: new Date().toISOString()
+    };
+
+    // Se guarda dentro de la configuración sincronizada por Firebase para que
+    // TODOS los usuarios lo vean en tiempo real.
+    appConfig.mantenimiento = mantenimientoEstado;
+    DataStore.save(DataStore.KEYS.CONFIG, appConfig);
     aplicarVistaMantenimiento();
-    showToast(modoMantenimiento ? "Modo mantenimiento activado" : "Modo mantenimiento desactivado");
+    showToast(activar ? "Modo mantenimiento activado para todos los usuarios" : "Modo mantenimiento desactivado");
+}
+
+function actualizarBotonMantenimiento() {
+    const btn = document.getElementById("btn-mantenimiento");
+    const texto = document.getElementById("btn-mantenimiento-texto");
+    if (!btn) return;
+    if (modoMantenimiento) {
+        if (texto) texto.textContent = "Mantenimiento ACTIVO";
+        btn.classList.add("bg-red-600", "text-white", "border-red-600");
+        btn.classList.remove("bg-red-600/20", "text-red-300", "border-red-500/40");
+    } else {
+        if (texto) texto.textContent = "Mantenimiento";
+        btn.classList.remove("bg-red-600", "text-white", "border-red-600");
+        btn.classList.add("bg-red-600/20", "text-red-300", "border-red-500/40");
+    }
 }
 
 function aplicarVistaMantenimiento() {
-    const body = document.body;
     const header = document.querySelector("header");
     const main = document.querySelector("main");
-    
-    if (modoMantenimiento) {
-        // Remover cualquier banner anterior
-        const bannerAnterior = document.getElementById("mantenimiento-banner");
-        if (bannerAnterior) bannerAnterior.remove();
-        
-        // Crear banner de mantenimiento
-        const banner = document.createElement("div");
-        banner.id = "mantenimiento-banner";
-        banner.style.cssText = `
-            background: linear-gradient(135deg, #dc2626, #b91c1c);
-            color: white;
-            padding: 1.5rem 2rem;
-            text-align: center;
-            font-size: 1.25rem;
-            font-weight: bold;
-            margin: -1rem -1rem 2rem -1rem;
-            border-radius: 0 0 1rem 1rem;
-            box-shadow: 0 4px 12px rgba(220, 38, 38, 0.3);
-            z-index: 1000;
-        `;
-        banner.innerHTML = `
-            <div>
-                <i data-lucide="alert-circle" class="w-6 h-6 mx-auto d-block mb-2"></i>
-                <p>Sistema en mantenimiento</p>
-                <p class="mt-1 text-zinc-300">La aplicación está en modo mantenimiento. Por favor, inténtelo de nuevo más tarde.</p>
-            </div>
-        `;
-        // Insertar después del header, antes del main
-        if (header && main) {
-            header.parentNode.insertBefore(banner, main);
-        }
-        
-        // Ocultar contenido principal - usar estilo inline
-        if (main) main.style.display = "none";
-        if (header) header.style.display = "none";
-        
-        // Mostrar botón de salir del mantenimiento
-        const btnSalir = document.getElementById("btn-salir-mantenimiento");
-        if (!btnSalir) {
-            const btn = document.createElement("button");
-            btn.id = "btn-salir-mantenimiento";
-            btn.type = "button";
-            btn.style.cssText = `
-                margin: 1rem auto;
-                display: block;
-                padding: 0.5rem 1rem;
-                background: #f97316;
-                color: white;
-                border: none;
-                border-radius: 0.5rem;
-                font-weight: bold;
-                cursor: pointer;
-            `;
-            btn.onclick = toggleModoMantenimiento;
-            btn.innerHTML = '<i data-lucide="refresh-cw" class="w-4 h-4"></i> Salir del modo mantenimiento';
-            document.body.appendChild(btn);
-            if (window.lucide && typeof window.lucide.createIcons === "function") {
-                window.lucide.createIcons();
-            }
-        }
-    } else {
-        // Remover banner de mantenimiento
-        const banner = document.getElementById("mantenimiento-banner");
-        if (banner) banner.remove();
-        
-        // Remover botón de salir
-        const btnSalir = document.getElementById("btn-salir-mantenimiento");
-        if (btnSalir) btnSalir.remove();
-        
-        // Mostrar contenido principal
+    actualizarBotonMantenimiento();
+
+    // Quitar cualquier overlay anterior
+    const anterior = document.getElementById("mantenimiento-overlay");
+    if (anterior) anterior.remove();
+
+    if (!modoMantenimiento) {
         if (main) main.style.display = "";
         if (header) header.style.display = "";
+        return;
+    }
+
+    // Ocultar la aplicación
+    if (main) main.style.display = "none";
+    if (header) header.style.display = "none";
+
+    const mensaje = (mantenimientoEstado && mantenimientoEstado.mensaje) || MENSAJE_MANTENIMIENTO_DEFAULT;
+    const autor = (mantenimientoEstado && mantenimientoEstado.actualizadoPor) || "";
+
+    // Overlay de pantalla completa con el mensaje
+    const overlay = document.createElement("div");
+    overlay.id = "mantenimiento-overlay";
+    overlay.style.cssText = `
+        position: fixed;
+        inset: 0;
+        z-index: 45;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1.5rem;
+        background: #09090b;
+        background-image: radial-gradient(circle at 50% 0%, rgba(220,38,38,0.25), transparent 60%);
+        color: #fff;
+        text-align: center;
+    `;
+    overlay.innerHTML = `
+        <div style="max-width: 540px;">
+            <div style="width:72px;height:72px;margin:0 auto 1.5rem;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(220,38,38,0.15);border:2px solid rgba(220,38,38,0.5);">
+                <i data-lucide="wrench" style="width:38px;height:38px;color:#ef4444;"></i>
+            </div>
+            <p style="font-size:0.75rem;font-weight:800;letter-spacing:0.15em;text-transform:uppercase;color:#ef4444;margin-bottom:0.5rem;">Crearte By Confeccionarte SAS</p>
+            <h1 style="font-size:1.75rem;font-weight:900;margin:0 0 0.75rem;color:#fff;">Aplicación en mantenimiento</h1>
+            <p style="font-size:0.95rem;line-height:1.6;color:#a1a1aa;margin:0;">${escapeHtml(mensaje)}</p>
+            ${autor ? `<p style="font-size:0.7rem;color:#52525b;margin-top:1.25rem;">Actualizado por: ${escapeHtml(autor)}</p>` : ""}
+            <button type="button" id="btn-salir-mantenimiento" style="margin-top:2rem;display:inline-flex;align-items:center;gap:0.5rem;padding:0.6rem 1.2rem;background:#27272a;color:#fafafa;border:1px solid #3f3f46;border-radius:0.6rem;font-weight:700;font-size:0.8rem;cursor:pointer;">
+                <i data-lucide="shield-off" style="width:16px;height:16px;"></i>
+                Desactivar mantenimiento (solo administrador)
+            </button>
+        </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const btnSalir = document.getElementById("btn-salir-mantenimiento");
+    if (btnSalir) btnSalir.onclick = toggleModoMantenimiento;
+
+    if (window.lucide && typeof window.lucide.createIcons === "function") {
+        window.lucide.createIcons();
     }
 }
 
-// Verificar si ya estaba en modo mantenimiento al cargar
-document.addEventListener("DOMContentLoaded", () => {
-    if (localStorage.getItem(MODO_MANTENIMIENTO_KEY) === "true") {
-        modoMantenimiento = true;
-        aplicarVistaMantenimiento();
-    }
-});
+// Refresca el estado de mantenimiento compartido y aplica la vista.
+function refrescarEstadoMantenimiento() {
+    mantenimientoEstado = (appConfig && appConfig.mantenimiento) || { activo: false, mensaje: "" };
+    modoMantenimiento = !!mantenimientoEstado.activo;
+    aplicarVistaMantenimiento();
+}
+
+// Aplicar el estado guardado al cargar la página.
+document.addEventListener("DOMContentLoaded", refrescarEstadoMantenimiento);
 
 // =====================================================================
 // CONMUTADOR DE VISTAS (GESTIÓN CENTRAL vs PLANTA EXTERNA)
@@ -2631,6 +2654,7 @@ function loadConfigForm() {
 function saveConfig(e) {
     e.preventDefault();
     if (!requierePermiso("configurar")) return;
+    const mantenimientoActual = (appConfig && appConfig.mantenimiento) || { activo: false, mensaje: "" };
     appConfig = {
         telaNombre: document.getElementById("cfg-tela-nombre").value.trim(),
         telaEmail: document.getElementById("cfg-tela-email").value.trim(),
@@ -2641,7 +2665,8 @@ function saveConfig(e) {
         ingEmail: document.getElementById("cfg-ing-email").value.trim(),
         contabilidadNombre: document.getElementById("cfg-contabilidad-nombre").value.trim() || DEFAULT_CONFIG.contabilidadNombre,
         contabilidadEmail: document.getElementById("cfg-contabilidad-email").value.trim() || DEFAULT_CONFIG.contabilidadEmail,
-        publicBaseUrl: document.getElementById("cfg-public-base-url").value.trim().replace(/\/+$/, "")
+        publicBaseUrl: document.getElementById("cfg-public-base-url").value.trim().replace(/\/+$/, ""),
+        mantenimiento: mantenimientoActual
     };
     saveAllState([DataStore.KEYS.CONFIG]);
     updateLiveRoutingSummary();
@@ -2658,6 +2683,10 @@ function resetDemoData() {
     appSolicitudes = [];
     appFirmas = {};
     appFirmasDespachos = {};
+    modoMantenimiento = false;
+    mantenimientoEstado = { activo: false, mensaje: "" };
+    appConfig.mantenimiento = mantenimientoEstado;
+    aplicarVistaMantenimiento();
     loadConfigForm();
     populatePlantasSelectors();
     renderConfigPlantasList();
@@ -2705,4 +2734,5 @@ DataStore.suscribirTiempoReal(() => {
     updatePendientesBadges();
     if (currentRole === "central") renderCentralView();
     if (currentRole === "planta") renderPlantaView();
+    refrescarEstadoMantenimiento();
 });
