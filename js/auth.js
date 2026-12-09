@@ -133,11 +133,25 @@
     // anterior para no interrumpir el sistema mientras se finaliza el cambio.
     async function conectarFirebase(datosSesion) {
         if (typeof DataStore === "undefined") return false;
-        if (datosSesion && datosSesion.firebaseToken) {
-            const ok = await DataStore.iniciarSesionFirebase(datosSesion.firebaseToken);
-            if (ok) return true;
+        const conectar = async () => {
+            if (datosSesion && datosSesion.firebaseToken) {
+                const ok = await DataStore.iniciarSesionFirebase(datosSesion.firebaseToken);
+                if (ok) return true;
+            }
+            return DataStore.iniciarSesionAnonima();
+        };
+        // Si Firebase no responde, no se debe bloquear la carga de la app.
+        let timer = null;
+        try {
+            return await Promise.race([
+                conectar(),
+                new Promise(resolve => {
+                    timer = window.setTimeout(() => resolve(false), 8000);
+                })
+            ]);
+        } finally {
+            if (timer) window.clearTimeout(timer);
         }
-        return DataStore.iniciarSesionAnonima();
     }
 
     function programarRenovacionFirebase() {
@@ -427,6 +441,8 @@
         const guardada = leerSesion();
         if (guardada) {
             sesion = guardada;
+            // Con sesión válida el login nunca debe quedar visible.
+            ocultarOverlay();
             calentarServidor();
             programarRenovacionFirebase();
             validarSesionEnSegundoPlano(guardada);
@@ -471,7 +487,10 @@
         guardarSesion(Object.assign({}, respuesta.sesion || {}, {
             token: respuesta.token || (respuesta.sesion && respuesta.sesion.token) || ""
         }));
-        await conectarFirebase(sesion);
+        // El login se oculta de inmediato y la conexión con Firebase se
+        // restablece al recargar (Auth.iniciar -> conectarFirebase). Así el
+        // formulario nunca se queda visible si Firebase tarda en responder.
+        ocultarOverlay();
         window.location.reload();
     }
 
